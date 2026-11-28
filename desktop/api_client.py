@@ -129,6 +129,40 @@ class ApiClient:
     def remove_cart_item(self, product_id: int) -> dict:
         return self._request("DELETE", f"/cart/items/{int(product_id)}")
 
+    # ------------------------------------------------------------ account
+
+    def get_account(self) -> dict:
+        return self._request("GET", "/account")
+
+    def update_account(self, **changes) -> dict:
+        return self._request("PATCH", "/account", changes)
+
+    def get_addresses(self) -> list[dict]:
+        return self._request("GET", "/account/addresses")["addresses"]
+
+    def add_address(self, **address) -> dict:
+        return self._request("POST", "/account/addresses", address)
+
+    def update_address(self, address_id: int, **changes) -> dict:
+        return self._request("PATCH", f"/account/addresses/{int(address_id)}", changes)
+
+    def delete_address(self, address_id: int) -> dict:
+        return self._request("DELETE", f"/account/addresses/{int(address_id)}")
+
+    def get_cards(self) -> list[dict]:
+        return self._request("GET", "/account/cards")["cards"]
+
+    def add_card(self, *, holder_name: str, number: str, expiry: str, cvv: str) -> dict:
+        return self._request("POST", "/account/cards", {
+            "holder_name": holder_name,
+            "number": number,
+            "expiry": expiry,
+            "cvv": cvv,
+        })
+
+    def delete_card(self, card_id: int) -> dict:
+        return self._request("DELETE", f"/account/cards/{int(card_id)}")
+
     def download_image(self, url: str) -> bytes:
         """Fetch an image (HTTPS only, at most 5 MB, must really be an image)."""
         if not url.startswith("https://"):

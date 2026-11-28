@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 from api_client import ApiClient, ApiError
 from session import User
 from ui.image_loader import ImageLoader
+from ui.views.account_page import AccountPage
 from ui.views.cart_page import CartPage
 from ui.views.product_detail import ProductDetailPage
 from ui.views.product_list import ProductListPage
@@ -54,6 +55,11 @@ class ShellView(QWidget):
         self.badge = QLabel()
         self.badge.setObjectName("Badge")
         bar.addWidget(self.badge)
+        self.account_button = QPushButton("My account")
+        self.account_button.setObjectName("Secondary")
+        self.account_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.account_button.clicked.connect(self._open_account)
+        bar.addWidget(self.account_button)
         self.cart_button = QPushButton("Cart (0)")
         self.cart_button.setObjectName("Secondary")
         self.cart_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -100,9 +106,11 @@ class ShellView(QWidget):
         self.list_page = ProductListPage(api, self.images)
         self.detail_page = ProductDetailPage(api, self.images)
         self.cart_page = CartPage(api)
+        self.account_page = AccountPage(api)
         self.pages.addWidget(self.list_page)
         self.pages.addWidget(self.detail_page)
         self.pages.addWidget(self.cart_page)
+        self.pages.addWidget(self.account_page)
         body.addWidget(self.pages, 1)
         outer.addLayout(body, 1)
 
@@ -112,9 +120,11 @@ class ShellView(QWidget):
         self.detail_page.add_to_cart.connect(self._add_to_cart)
         self.cart_page.continue_shopping.connect(lambda: self.pages.setCurrentWidget(self.list_page))
         self.cart_page.cart_loaded.connect(self._cart_loaded)
+        self.account_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
         self.list_page.session_expired.connect(self.session_expired.emit)
         self.detail_page.session_expired.connect(self.session_expired.emit)
         self.cart_page.session_expired.connect(self.session_expired.emit)
+        self.account_page.session_expired.connect(self.session_expired.emit)
 
     # ------------------------------------------------------------ public
 
@@ -141,6 +151,10 @@ class ShellView(QWidget):
     def _open_cart(self) -> None:
         self.pages.setCurrentWidget(self.cart_page)
         self.cart_page.load()
+
+    def _open_account(self) -> None:
+        self.pages.setCurrentWidget(self.account_page)
+        self.account_page.load()
 
     def _add_to_cart(self, product_id: int) -> None:
         self.cart_feedback.setText("Adding…")

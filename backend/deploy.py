@@ -60,6 +60,23 @@ FUNCTIONS = {
         "memory": 256,
         "timeout": 10,
     },
+    "account": {
+        "routes": [
+            "GET /account",
+            "PATCH /account",
+            "GET /account/addresses",
+            "POST /account/addresses",
+            "PATCH /account/addresses/{id}",
+            "DELETE /account/addresses/{id}",
+            "GET /account/cards",
+            "POST /account/cards",
+            "DELETE /account/cards/{id}",
+        ],
+        "core": "ACCOUNT",
+        "secure": "ACCOUNT",
+        "memory": 256,
+        "timeout": 10,
+    },
 }
 
 # API Gateway throttling: requests per second (rate) and burst, for the whole

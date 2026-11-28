@@ -58,6 +58,9 @@ class LocalDemoApi:
         self._next_user_id = 1
         self._users_by_email: dict[str, dict] = {}
         self._carts: dict[int, dict[int, int]] = {}
+        self._profiles: dict[int, dict] = {}
+        self._addresses: dict[int, list[dict]] = {}
+        self._cards: dict[int, list[dict]] = {}
 
     def login(self, email: str, password: str) -> None:
         user = self._users_by_email.get(email.lower())
@@ -70,7 +73,7 @@ class LocalDemoApi:
                  phone: str | None = None, store_name: str | None = None,
                  store_description: str | None = None) -> None:
         seller_id = self._next_user_id if account_type == "seller" else None
-        user = self._make_user(name, email, seller_id)
+        user = self._make_user(name, email, seller_id, phone=phone, store_name=store_name)
         self.session.start("local-demo-token", 3600, user)
 
     def logout(self) -> None:
@@ -195,16 +198,100 @@ class LocalDemoApi:
         self._carts.setdefault(user_id, {}).pop(product_id, None)
         return {"product_id": product_id, "removed": True}
 
+    # ------------------------------------------------------------ account
+
+    def get_account(self) -> dict:
+        return dict(self._profiles[self._require_session()])
+
+    def update_account(self, **changes) -> dict:
+        profile = self._profiles[self._require_session()]
+        profile.update(changes)
+        return dict(profile)
+
+    def get_addresses(self) -> list[dict]:
+        return [dict(row) for row in self._addresses[self._require_session()]]
+
+    def add_address(self, **address) -> dict:
+        user_id = self._require_session()
+        rows = self._addresses[user_id]
+        if len(rows) >= 10:
+            raise ApiError(409, "conflict", "You can save up to 10 addresses")
+        if address.get("is_default"):
+            for row in rows:
+                row["is_default"] = False
+        row = {"id": max((item["id"] for item in rows), default=0) + 1, **address}
+        row.setdefault("label", None)
+        row.setdefault("is_default", False)
+        rows.append(row)
+        return dict(row)
+
+    def update_address(self, address_id: int, **changes) -> dict:
+        rows = self._addresses[self._require_session()]
+        row = next((item for item in rows if item["id"] == int(address_id)), None)
+        if row is None:
+            raise ApiError(404, "not_found", "Address not found")
+        if changes.get("is_default"):
+            for item in rows:
+                item["is_default"] = False
+        row.update(changes)
+        return dict(row)
+
+    def delete_address(self, address_id: int) -> dict:
+        rows = self._addresses[self._require_session()]
+        before = len(rows)
+        rows[:] = [row for row in rows if row["id"] != int(address_id)]
+        if len(rows) == before:
+            raise ApiError(404, "not_found", "Address not found")
+        return {"id": int(address_id), "removed": True}
+
+    def get_cards(self) -> list[dict]:
+        return [dict(row) for row in self._cards[self._require_session()]]
+
+    def add_card(self, *, holder_name: str, number: str, expiry: str, cvv: str) -> dict:
+        rows = self._cards[self._require_session()]
+        if len(rows) >= 5:
+            raise ApiError(409, "conflict", "You can save up to 5 active cards")
+        if number.startswith("4"):
+            brand = "Visa"
+        elif len(number) >= 2 and 51 <= int(number[:2]) <= 55:
+            brand = "Mastercard"
+        elif number.startswith(("34", "37")):
+            brand = "Amex"
+        else:
+            brand = "Card"
+        row = {"id": max((item["id"] for item in rows), default=0) + 1,
+               "holder_name": holder_name, "brand": brand,
+               "last4": number[-4:], "expiry": expiry}
+        rows.append(row)
+        return dict(row)
+
+    def delete_card(self, card_id: int) -> dict:
+        rows = self._cards[self._require_session()]
+        before = len(rows)
+        rows[:] = [row for row in rows if row["id"] != int(card_id)]
+        if len(rows) == before:
+            raise ApiError(404, "not_found", "Card not found")
+        return {"id": int(card_id), "removed": True}
+
     def _require_session(self) -> int:
         if not self.session.active or self.session.user is None:
             raise ApiError(401, "unauthorized", "Your session has expired. Please sign in again.")
         return self.session.user.id
 
-    def _make_user(self, name: str, email: str, seller_id: int | None) -> dict:
+    def _make_user(self, name: str, email: str, seller_id: int | None,
+                   *, phone: str | None = None, store_name: str | None = None) -> dict:
         user = {"id": self._next_user_id, "name": name, "email": email.lower(),
                 "role": "buyer", "seller_id": seller_id}
         self._next_user_id += 1
         self._users_by_email[user["email"]] = user
+        self._profiles[user["id"]] = {
+            "name": name,
+            "email": email.lower(),
+            "phone": phone,
+            "seller": {"store_name": store_name or "Demo Store"} if seller_id else None,
+        }
+        self._addresses[user["id"]] = []
+        self._cards[user["id"]] = []
         return user
 
     @staticmethod
