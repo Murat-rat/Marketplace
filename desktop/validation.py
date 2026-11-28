@@ -8,6 +8,7 @@ import re
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _PHONE_RE = re.compile(r"^\+?[0-9]{7,14}$")
+_EXPIRY_RE = re.compile(r"^(0[1-9]|1[0-2])/[0-9]{2}$")
 
 
 def name(value: str) -> str | None:
@@ -49,4 +50,40 @@ def store_name(value: str) -> str | None:
 def store_description(value: str) -> str | None:
     if len(value.strip()) > 2000:
         return "Store description can be at most 2000 characters."
+    return None
+
+
+def required_text(value: str, label: str, maximum: int) -> str | None:
+    length = len(value.strip())
+    if not length:
+        return f"{label} is required."
+    if length > maximum:
+        return f"{label} can be at most {maximum} characters."
+    return None
+
+
+def card_number(value: str) -> str | None:
+    if not value.isdigit() or not 13 <= len(value) <= 19:
+        return "Card number must contain 13 to 19 digits."
+    total = 0
+    parity = len(value) % 2
+    for index, character in enumerate(value):
+        digit = int(character)
+        if index % 2 == parity:
+            digit = digit * 2 - 9 if digit > 4 else digit * 2
+        total += digit
+    if total % 10:
+        return "Card number is invalid."
+    return None
+
+
+def expiry(value: str) -> str | None:
+    if not _EXPIRY_RE.fullmatch(value.strip()):
+        return "Expiry must use MM/YY."
+    return None
+
+
+def cvv(value: str) -> str | None:
+    if not value.isdigit() or len(value) not in (3, 4):
+        return "CVV must contain 3 or 4 digits."
     return None

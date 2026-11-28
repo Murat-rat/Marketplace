@@ -394,3 +394,118 @@ def test_local_demo_never_uses_the_network(monkeypatch):
     demo.login("ana@test.com", "anything")
     demo.add_to_cart(1)
     assert demo.get_cart()["total_quantity"] == 1
+
+
+# ---------- account screens ----------
+
+PROFILE = {"name": "<b>Ana</b>", "email": "ana@test.com", "phone": "5512345678", "seller": None}
+ADDRESSES = [{"id": 1, "label": "<i>Home</i>", "address_line": "1 Main St",
+              "city": "Mexico City", "postal_code": "01000", "is_default": True}]
+CARDS = [{"id": 1, "holder_name": "Ana Test", "brand": "Visa", "last4": "1111", "expiry": "12/99"}]
+
+
+def account_router():
+    base = catalog_router()
+
+    def route(method, url, params):
+        if url.endswith("/account"):
+            return FakeResponse(200, PROFILE)
+        if url.endswith("/account/addresses"):
+            if method == "GET":
+                return FakeResponse(200, {"addresses": ADDRESSES})
+            return FakeResponse(201, ADDRESSES[0])
+        if "/account/addresses/" in url:
+            return FakeResponse(200, ADDRESSES[0] if method == "PATCH" else {"id": 1, "removed": True})
+        if url.endswith("/account/cards"):
+            if method == "GET":
+                return FakeResponse(200, {"cards": CARDS})
+            return FakeResponse(201, CARDS[0])
+        if "/account/cards/" in url:
+            return FakeResponse(200, {"id": 1, "removed": True})
+        return base(method, url, params)
+    return route
+
+
+def test_account_page_loads_and_shows_user_text_safely(qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+
+    win, _ = signed_in_window(qapp, monkeypatch, account_router())
+    shell = win.home
+    shell.account_button.click()
+    wait_for_tasks(qapp)
+    page = shell.account_page
+    assert shell.pages.currentWidget() is page
+    assert page.profile_name.text() == "<b>Ana</b>"
+    address = next(label for label in page.addresses_host.parentWidget().findChildren(QLabel)
+                   if "<i>Home</i>" in label.text())
+    assert address.textFormat() == Qt.TextFormat.PlainText
+    assert any("•••• 1111" in label.text()
+               for label in page.cards_host.parentWidget().findChildren(QLabel))
+
+
+def test_account_profile_and_address_requests(qapp, monkeypatch):
+    win, sent = signed_in_window(qapp, monkeypatch, account_router())
+    win.home._open_account()
+    wait_for_tasks(qapp)
+    page = win.home.account_page
+
+    page.profile_name.input.setText("Ana Maria")
+    page.profile_phone.input.setText("")
+    page.profile_save.click()
+    wait_for_tasks(qapp)
+    profile_request = next(item for item in sent if item["method"] == "PATCH" and item["url"].endswith("/account"))
+    assert profile_request["json"] == {"name": "Ana Maria", "phone": None}
+
+    page._new_address()
+    page.address_line.input.setText("2 Main St")
+    page.address_city.input.setText("Puebla")
+    page.address_postal.input.setText("72000")
+    page.address_default.setChecked(True)
+    page.address_save.click()
+    wait_for_tasks(qapp)
+    address_request = next(item for item in sent if item["method"] == "POST" and item["url"].endswith("/account/addresses"))
+    assert address_request["json"]["is_default"] is True
+    assert address_request["json"]["address_line"] == "2 Main St"
+
+
+def test_card_fields_are_masked_cleared_and_never_sent_elsewhere(qapp, monkeypatch):
+    from PySide6.QtWidgets import QLineEdit
+
+    win, sent = signed_in_window(qapp, monkeypatch, account_router())
+    win.home._open_account()
+    wait_for_tasks(qapp)
+    page = win.home.account_page
+    page.card_editor.show()
+    assert page.card_number.input.echoMode() == QLineEdit.EchoMode.Password
+    assert page.card_cvv.input.echoMode() == QLineEdit.EchoMode.Password
+    page.card_holder.input.setText("Ana Test")
+    page.card_number.input.setText("4111111111111111")
+    page.card_expiry.input.setText("12/99")
+    page.card_cvv.input.setText("123")
+    page.card_save.click()
+    assert page.card_number.text() == "" and page.card_cvv.text() == ""
+    wait_for_tasks(qapp)
+    card_request = next(item for item in sent if item["method"] == "POST" and item["url"].endswith("/account/cards"))
+    assert card_request["json"] == {"holder_name": "Ana Test", "number": "4111111111111111",
+                                    "expiry": "12/99", "cvv": "123"}
+    assert all("4111111111111111" not in str(item) for item in sent if item is not card_request)
+
+
+def test_local_demo_account_data_stays_in_memory(monkeypatch):
+    from local_demo_api import LocalDemoApi
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("the local demo must not make HTTP requests")
+
+    monkeypatch.setattr(requests.Session, "request", no_network)
+    demo = LocalDemoApi(Session())
+    demo.register(name="Ana", email="ana@test.com", password="Secret123", account_type="buyer")
+    demo.update_account(name="Ana Maria", phone=None)
+    demo.add_address(label="Home", address_line="1 Main St", city="Mexico City",
+                     postal_code="01000", is_default=True)
+    card = demo.add_card(holder_name="Ana Maria", number="4111111111111111", expiry="12/99", cvv="123")
+    assert demo.get_account()["name"] == "Ana Maria"
+    assert demo.get_addresses()[0]["is_default"] is True
+    assert card == {"id": 1, "holder_name": "Ana Maria", "brand": "Visa", "last4": "1111", "expiry": "12/99"}
+    assert "4111111111111111" not in repr(demo._cards)

@@ -45,6 +45,10 @@ GRANT UPDATE (average_rating, review_count) ON marketplace_core.products TO 'app
 
 -- ---------- account: the user's own addresses ----------
 CREATE USER IF NOT EXISTS 'app_account'@'%' IDENTIFIED BY 'CHANGE_ME';
+GRANT SELECT (id, name, email, phone), UPDATE (name, phone)
+  ON marketplace_core.users TO 'app_account'@'%';
+GRANT SELECT (user_id, store_name)
+  ON marketplace_core.sellers TO 'app_account'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON marketplace_core.addresses TO 'app_account'@'%';
 
 -- ---------- checkout: create orders, decrement stock ----------
