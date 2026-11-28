@@ -129,6 +129,22 @@ class ApiClient:
     def remove_cart_item(self, product_id: int) -> dict:
         return self._request("DELETE", f"/cart/items/{int(product_id)}")
 
+    # ------------------------------------------------------------ sales (sellers)
+
+    def get_sales(self, *, status: str | None = None, page: int = 1) -> dict:
+        params = {"page": int(page)}
+        if status:
+            params["status"] = status
+        return self._request("GET", "/sales", params=params)
+
+    def update_shipment_status(self, shipment_id: int, status: str, *,
+                               carrier: str | None = None, tracking: str | None = None) -> dict:
+        body = {"status": status}
+        if status == "shipped":
+            body["carrier"] = carrier
+            body["tracking"] = tracking
+        return self._request("POST", f"/sales/shipments/{int(shipment_id)}/status", body)
+
     def download_image(self, url: str) -> bytes:
         """Fetch an image (HTTPS only, at most 5 MB, must really be an image)."""
         if not url.startswith("https://"):

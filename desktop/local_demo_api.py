@@ -58,6 +58,7 @@ class LocalDemoApi:
         self._next_user_id = 1
         self._users_by_email: dict[str, dict] = {}
         self._carts: dict[int, dict[int, int]] = {}
+        self._sales: dict[int, list[dict]] = {}
 
     def login(self, email: str, password: str) -> None:
         user = self._users_by_email.get(email.lower())
@@ -194,6 +195,70 @@ class LocalDemoApi:
         user_id = self._require_session()
         self._carts.setdefault(user_id, {}).pop(product_id, None)
         return {"product_id": product_id, "removed": True}
+
+    # ------------------------------------------------------------ sales (sellers)
+
+    _DEMO_MOVES = {
+        "preparing": {"shipped"},
+        "shipped": {"in_transit", "delivered", "returned"},
+        "in_transit": {"delivered", "returned"},
+    }
+
+    def get_sales(self, *, status: str | None = None, page: int = 1) -> dict:
+        shipments = self._seller_shipments()
+        if status:
+            shipments = [s for s in shipments if s["status"] == status]
+        page_size = 20
+        total = len(shipments)
+        start = (page - 1) * page_size
+        return {"shipments": [dict(s) for s in shipments[start:start + page_size]], "page": page,
+                "page_size": page_size, "total": total, "pages": max(1, -(-total // page_size))}
+
+    def update_shipment_status(self, shipment_id: int, status: str, *,
+                               carrier: str | None = None, tracking: str | None = None) -> dict:
+        shipment = next((s for s in self._seller_shipments() if s["id"] == int(shipment_id)), None)
+        if shipment is None:
+            raise ApiError(404, "not_found", "This shipment does not exist")
+        if status not in self._DEMO_MOVES.get(shipment["status"], set()):
+            raise ApiError(409, "conflict", "This shipment cannot move to that status")
+        if status == "shipped":
+            if not (carrier or "").strip() or not (tracking or "").strip():
+                raise ApiError(400, "validation_error", "Carrier and tracking number are required to ship")
+            shipment["carrier"], shipment["tracking_number"] = carrier.strip(), tracking.strip()
+        shipment["status"] = status
+        shipment["order_status"] = {"delivered": "delivered", "returned": "cancelled"}.get(status, "shipped")
+        refunded = status == "returned"
+        return {"shipment_id": shipment["id"], "status": status,
+                "order_status": shipment["order_status"], "refunded": refunded}
+
+    def _seller_shipments(self) -> list[dict]:
+        user_id = self._require_session()
+        if self.session.user.seller_id is None:
+            raise ApiError(403, "forbidden", "Only sellers can do this")
+        if user_id not in self._sales:
+            p1, p2, p3 = (self._find_product(i) for i in (1, 4, 6))
+            self._sales[user_id] = [
+                self._demo_shipment(101, 5001, "2026-11-25T10:30:00", "preparing", "paid",
+                                    "Av. Morelos 120, Cuernavaca, 62000", [(p1, 1), (p2, 2)]),
+                self._demo_shipment(102, 5002, "2026-11-22T16:05:00", "shipped", "shipped",
+                                    "Calle Juarez 45, Puebla, 72000", [(p3, 3)], "DHL", "1Z999AA10123456784"),
+                self._demo_shipment(103, 5003, "2026-11-18T09:12:00", "delivered", "delivered",
+                                    "Insurgentes Sur 300, CDMX, 03100", [(p2, 1)], "Estafeta", "EST123456"),
+            ]
+        return self._sales[user_id]
+
+    @staticmethod
+    def _demo_shipment(shipment_id, order_id, ordered_at, status, order_status, address, lines,
+                       carrier=None, tracking=None) -> dict:
+        items = []
+        for product, quantity in lines:
+            price = Decimal(product["price"])
+            items.append({"product_id": product["id"], "name": product["name"], "quantity": quantity,
+                          "unit_price": str(price), "line_total": str(price * quantity), "status": "confirmed"})
+        return {"id": shipment_id, "status": status, "carrier": carrier, "tracking_number": tracking,
+                "shipped_at": None, "order_id": order_id, "ordered_at": ordered_at,
+                "order_status": order_status, "shipping_address": address, "items": items,
+                "total": str(sum(Decimal(i["line_total"]) for i in items))}
 
     def _require_session(self) -> int:
         if not self.session.active or self.session.user is None:

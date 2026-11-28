@@ -394,3 +394,159 @@ def test_local_demo_never_uses_the_network(monkeypatch):
     demo.login("ana@test.com", "anything")
     demo.add_to_cart(1)
     assert demo.get_cart()["total_quantity"] == 1
+
+
+# ---------- seller sales screen ----------
+
+SELLER = {**USER, "id": 10, "email": "store@test.com", "seller_id": 3}
+
+
+def sale(shipment_id, status, order_status="paid", name="Item 4"):
+    return {"id": shipment_id, "status": status, "carrier": None, "tracking_number": None, "shipped_at": None,
+            "order_id": 900 + shipment_id, "ordered_at": "2026-11-20T12:00:00", "order_status": order_status,
+            "shipping_address": "<b>Main St 1</b>, Cuernavaca, 62000",
+            "items": [{"product_id": 4, "name": name, "quantity": 2, "unit_price": "99.50",
+                       "line_total": "199.00", "status": "confirmed"}],
+            "total": "199.00"}
+
+
+def sales_router(update_status=200, shipments=None):
+    base = catalog_router()
+    shipments = shipments if shipments is not None else [
+        sale(1, "preparing", name="<i>Item 4</i>"), sale(2, "shipped", "shipped"), sale(3, "delivered", "delivered"),
+    ]
+
+    def route(method, url, params):
+        if url.endswith("/sales"):
+            return FakeResponse(200, {"shipments": shipments, "page": 1, "page_size": 20,
+                                      "total": len(shipments), "pages": 1})
+        if "/sales/shipments/" in url:
+            if update_status != 200:
+                return FakeResponse(update_status, {"error": "conflict",
+                                                    "message": "This shipment cannot move to that status"})
+            return FakeResponse(200, {"shipment_id": 1, "status": "shipped", "order_status": "shipped",
+                                      "refunded": False})
+        return base(method, url, params)
+    return route
+
+
+def seller_window(qapp, monkeypatch, router):
+    from ui.main_window import MainWindow
+    api, sent = make_client(monkeypatch, router)
+    api.session.start("t", 3600, SELLER)
+    win = MainWindow(api)
+    win.resize(1180, 760)
+    win._enter_app()
+    wait_for_tasks(qapp)
+    return win, sent
+
+
+def open_sales(qapp, win):
+    win.home.sales_button.click()
+    wait_for_tasks(qapp)
+    return win.home.sales_page
+
+
+def buttons(page, text):
+    from PySide6.QtWidgets import QPushButton
+    return [b for b in page.rows_host.findChildren(QPushButton) if b.text() == text]
+
+
+def test_sales_button_only_for_sellers(qapp, monkeypatch):
+    win, _ = signed_in_window(qapp, monkeypatch, sales_router())
+    assert not win.home.sales_button.isVisibleTo(win.home)
+    seller, _ = seller_window(qapp, monkeypatch, sales_router())
+    assert seller.home.sales_button.isVisibleTo(seller.home)
+
+
+def test_sales_page_lists_shipments_as_plain_text(qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    assert win.home.pages.currentWidget() is page
+    assert any(r["url"].endswith("/sales") and r["params"] == {"page": 1} for r in sent)
+    labels = page.rows_host.findChildren(QLabel)
+    for text in ("2 × <i>Item 4</i>", "Ship to: <b>Main St 1</b>, Cuernavaca, 62000"):
+        label = next(label for label in labels if label.text() == text)
+        assert label.textFormat() == Qt.TextFormat.PlainText  # buyer/seller text is never HTML
+    # Only the allowed next moves are offered; delivered shipments have none.
+    assert len(buttons(page, "Mark as shipped")) == 1
+    assert len(buttons(page, "Mark in transit")) == 1
+    assert len(buttons(page, "Mark as delivered")) == 1
+
+
+def test_ship_requires_carrier_and_sends_it(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    buttons(page, "Mark as shipped")[0].click()
+    confirm = buttons(page, "Confirm shipment")[0]
+    confirm.click()
+    assert not any("/sales/shipments/" in r["url"] for r in sent)  # blocked in the app
+
+    from PySide6.QtWidgets import QLineEdit
+    carrier, tracking = page.rows_host.findChildren(QLineEdit)[:2]
+    carrier.setText(" DHL ")
+    tracking.setText("1Z999")
+    confirm.click()
+    wait_for_tasks(qapp)
+    request = next(r for r in sent if "/sales/shipments/" in r["url"])
+    assert request["method"] == "POST" and request["url"].endswith("/sales/shipments/1/status")
+    assert request["json"] == {"status": "shipped", "carrier": "DHL", "tracking": "1Z999"}
+    assert "Shipment updated" in page.status.text()
+
+
+def test_other_moves_send_only_the_status(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    buttons(page, "Mark in transit")[0].click()
+    wait_for_tasks(qapp)
+    request = next(r for r in sent if "/sales/shipments/" in r["url"])
+    assert request["url"].endswith("/sales/shipments/2/status") and request["json"] == {"status": "in_transit"}
+
+
+def test_return_asks_for_confirmation(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    monkeypatch.setattr(page, "_confirm_return", lambda: False)
+    buttons(page, "Mark as returned")[0].click()
+    wait_for_tasks(qapp)
+    assert not any("/sales/shipments/" in r["url"] for r in sent)
+
+
+def test_sales_status_filter(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    page.filter.setCurrentIndex(page.filter.findData("shipped"))
+    wait_for_tasks(qapp)
+    assert sent[-1]["params"] == {"page": 1, "status": "shipped"}
+
+
+def test_sales_update_error_is_shown(qapp, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+    win, _ = seller_window(qapp, monkeypatch, sales_router(update_status=409))
+    page = open_sales(qapp, win)
+    buttons(page, "Mark as delivered")[0].click()
+    wait_for_tasks(qapp)
+    assert any(label.text() == "This shipment cannot move to that status"
+               for label in page.rows_host.findChildren(QLabel))
+
+
+def test_local_demo_sales_flow(monkeypatch):
+    from local_demo_api import LocalDemoApi
+
+    monkeypatch.setattr(requests.Session, "request",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no network in demo")))
+    demo = LocalDemoApi(Session())
+    demo.login("buyer@test.com", "x")
+    with pytest.raises(ApiError) as exc:
+        demo.get_sales()
+    assert exc.value.status == 403
+
+    demo.register(name="Store", email="store@test.com", password="x", account_type="seller", store_name="S")
+    first = demo.get_sales()["shipments"][0]
+    with pytest.raises(ApiError):
+        demo.update_shipment_status(first["id"], "shipped")  # carrier required
+    result = demo.update_shipment_status(first["id"], "shipped", carrier="DHL", tracking="1Z")
+    assert result["status"] == "shipped"
+    assert demo.get_sales(status="preparing")["total"] == 0
