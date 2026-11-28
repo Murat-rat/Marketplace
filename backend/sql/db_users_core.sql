@@ -74,7 +74,11 @@ GRANT SELECT ON marketplace_core.product_images TO 'app_orders'@'%';
 CREATE USER IF NOT EXISTS 'app_seller'@'%' IDENTIFIED BY 'CHANGE_ME';
 GRANT SELECT, UPDATE ON marketplace_core.sellers          TO 'app_seller'@'%';
 GRANT SELECT          ON marketplace_core.categories       TO 'app_seller'@'%';
-GRANT SELECT, INSERT, UPDATE ON marketplace_core.products  TO 'app_seller'@'%';
+-- Products: only the columns a seller manages (migration 006).
+GRANT SELECT,
+      INSERT (seller_id, category_id, name, description, price, stock, is_active),
+      UPDATE (category_id, name, description, price, stock, is_active)
+  ON marketplace_core.products TO 'app_seller'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON marketplace_core.product_images TO 'app_seller'@'%';
 -- Fulfilment (shipments, item and order status) only through
 -- sp_update_shipment_status (EXECUTE granted in migration 002).
