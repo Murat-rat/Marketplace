@@ -145,6 +145,20 @@ class ApiClient:
             body["tracking"] = tracking
         return self._request("POST", f"/sales/shipments/{int(shipment_id)}/status", body)
 
+    # ------------------------------------------------------------ reviews
+
+    def get_reviews(self, product_id: int, *, page: int = 1) -> dict:
+        return self._request("GET", f"/products/{int(product_id)}/reviews", params={"page": int(page)})
+
+    def save_review(self, product_id: int, rating: int, comment: str | None = None) -> dict:
+        body = {"rating": int(rating)}
+        if comment:
+            body["comment"] = comment
+        return self._request("PUT", f"/products/{int(product_id)}/review", body)
+
+    def delete_review(self, product_id: int) -> dict:
+        return self._request("DELETE", f"/products/{int(product_id)}/review")
+
     def download_image(self, url: str) -> bytes:
         """Fetch an image (HTTPS only, at most 5 MB, must really be an image)."""
         if not url.startswith("https://"):

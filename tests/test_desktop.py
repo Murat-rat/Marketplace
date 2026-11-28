@@ -202,6 +202,8 @@ def product(pid, name, available=True):
 
 
 EMPTY_CART = {"items": [], "subtotal": "0.00", "total_quantity": 0, "item_count": 0, "max_items": 50}
+EMPTY_REVIEWS = {"reviews": [], "my_review": None, "can_review": False, "page": 1, "page_size": 10,
+                 "total": 0, "pages": 1}
 
 
 def catalog_router(expired=False):
@@ -215,6 +217,8 @@ def catalog_router(expired=False):
             return FakeResponse(200, {"items": items, "page": params["page"], "page_size": 20, "total": 45, "pages": 3})
         if url.endswith("/cart"):
             return FakeResponse(200, EMPTY_CART)
+        if url.endswith("/reviews"):
+            return FakeResponse(200, EMPTY_REVIEWS)
         if "/products/" in url:
             return FakeResponse(200, {**product(4, "<b>Item 4</b>"), "description": "Nice", "published_at": None,
                                       "category_path": [{"id": 1, "name": "Electronics"}, {"id": 2, "name": "Phones"}],
@@ -550,3 +554,120 @@ def test_local_demo_sales_flow(monkeypatch):
     result = demo.update_shipment_status(first["id"], "shipped", carrier="DHL", tracking="1Z")
     assert result["status"] == "shipped"
     assert demo.get_sales(status="preparing")["total"] == 0
+
+
+# ---------- reviews on the product page ----------
+
+def reviews_router(*, can_review=True, mine=None, save_status=200):
+    base = catalog_router()
+    reviews = [
+        {"rating": 4, "comment": "<script>alert(1)</script> Nice", "publication_date": "2026-11-25T10:00:00+00:00",
+         "author": "<b>Beto</b>", "is_mine": False},
+    ]
+    if mine:
+        reviews.insert(0, {**mine, "publication_date": "2026-11-26T10:00:00+00:00", "author": "Ana", "is_mine": True})
+
+    def route(method, url, params):
+        if url.endswith("/reviews"):
+            return FakeResponse(200, {"reviews": reviews, "my_review": mine, "can_review": can_review,
+                                      "page": 1, "page_size": 10, "total": len(reviews), "pages": 1})
+        if url.endswith("/review"):
+            if save_status != 200:
+                return FakeResponse(save_status, {"error": "forbidden", "message":
+                                                  "You can review a product only after it has been delivered to you"})
+            if method == "DELETE":
+                return FakeResponse(200, {"deleted": True, "average_rating": "4.0", "review_count": 1})
+            return FakeResponse(200, {"rating": 5, "comment": "", "average_rating": "4.5", "review_count": 2})
+        return base(method, url, params)
+    return route
+
+
+def open_detail(qapp, monkeypatch, router):
+    win, sent = signed_in_window(qapp, monkeypatch, router)
+    win.home.list_page._cards[3].clicked.emit(4)
+    wait_for_tasks(qapp)  # the product...
+    wait_for_tasks(qapp)  # ...and then its reviews
+    return win.home.detail_page, sent
+
+
+def test_reviews_are_listed_as_plain_text(qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router(can_review=False))
+    section = detail.reviews
+    assert section.isVisibleTo(detail)
+    assert any(r["url"].endswith("/products/4/reviews") for r in sent)
+    labels = section.list_host.findChildren(QLabel)
+    for text in ("<script>alert(1)</script> Nice", "<b>Beto</b>"):
+        label = next(label for label in labels if label.text() == text)
+        assert label.textFormat() == Qt.TextFormat.PlainText  # other users' text is never HTML
+    assert not section.write_button.isVisibleTo(section)  # the server said this user cannot review
+
+
+def test_write_review_sends_rating_and_comment(qapp, monkeypatch):
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router())
+    section = detail.reviews
+    assert section.write_button.text() == "Write a review"
+    section.write_button.click()
+    assert section.form.isVisibleTo(section) and not section.delete_button.isVisibleTo(section)
+    section.rating_input.setCurrentIndex(section.rating_input.findData(5))
+    section.comment_input.setPlainText("  Great phone  ")
+    section.save_button.click()
+    wait_for_tasks(qapp)
+    request = next(r for r in sent if r["method"] == "PUT")
+    assert request["url"].endswith("/products/4/review")
+    assert request["json"] == {"rating": 5, "comment": "Great phone"}
+    assert "4.5 (2)" in detail.rating.text()  # product rating refreshed from the server's answer
+    assert not section.form.isVisibleTo(section)
+
+
+def test_edit_prefills_and_delete_asks_first(qapp, monkeypatch):
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router(mine={"rating": 3, "comment": "Ok"}))
+    section = detail.reviews
+    assert section.write_button.text() == "Edit your review"
+    section.write_button.click()
+    assert section.rating_input.currentData() == 3 and section.comment_input.toPlainText() == "Ok"
+
+    monkeypatch.setattr(section, "_confirm_delete", lambda: False)
+    section.delete_button.click()
+    wait_for_tasks(qapp)
+    assert not any(r["method"] == "DELETE" for r in sent)
+
+    monkeypatch.setattr(section, "_confirm_delete", lambda: True)
+    section.delete_button.click()
+    wait_for_tasks(qapp)
+    assert any(r["method"] == "DELETE" and r["url"].endswith("/products/4/review") for r in sent)
+
+
+def test_review_too_long_is_blocked_and_server_errors_shown(qapp, monkeypatch):
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router(save_status=403))
+    section = detail.reviews
+    section.write_button.click()
+    section.comment_input.setPlainText("x" * 1001)
+    section.save_button.click()
+    assert not any(r["method"] == "PUT" for r in sent)
+    assert "1000" in section.form_error.text()
+
+    section.comment_input.setPlainText("fine")
+    section.save_button.click()
+    wait_for_tasks(qapp)
+    assert "delivered" in section.form_error.text()
+    assert section.form.isVisibleTo(section)  # the form stays open to retry
+
+
+def test_local_demo_reviews_flow(monkeypatch):
+    from local_demo_api import LocalDemoApi
+
+    monkeypatch.setattr(requests.Session, "request",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no network in demo")))
+    demo = LocalDemoApi(Session())
+    demo.login("ana.lopez@test.com", "x")
+    assert demo.get_reviews(1)["total"] == 2 and demo.get_reviews(1)["can_review"] is True
+    with pytest.raises(ApiError) as exc:
+        demo.save_review(3, 5)  # not "delivered" in the demo
+    assert exc.value.status == 403
+    result = demo.save_review(1, 3, "ok")
+    assert result["review_count"] == 3 and result["average_rating"] == "4.0"
+    assert demo.save_review(1, 5)["review_count"] == 3  # editing keeps one review per user
+    assert demo.get_reviews(1)["my_review"]["rating"] == 5
+    assert demo.delete_review(1)["review_count"] == 2
