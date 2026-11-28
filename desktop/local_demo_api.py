@@ -61,6 +61,8 @@ class LocalDemoApi:
         self._profiles: dict[int, dict] = {}
         self._addresses: dict[int, list[dict]] = {}
         self._cards: dict[int, list[dict]] = {}
+        self._sales: dict[int, list[dict]] = {}
+        self._reviews: dict[int, dict[int, dict]] = {}
 
     def login(self, email: str, password: str) -> None:
         user = self._users_by_email.get(email.lower())
@@ -132,8 +134,10 @@ class LocalDemoApi:
             category_path.append({"id": category["id"], "name": category["name"]})
             category_id = category["parent_category_id"]
         category_path.reverse()
+        rating = self._demo_rating(product_id) if self._product_reviews(product_id) else {}
         return {
             **self._summary(product),
+            **rating,
             "description": product["description"],
             "published_at": None,
             "category_path": category_path,
@@ -272,6 +276,132 @@ class LocalDemoApi:
         if len(rows) == before:
             raise ApiError(404, "not_found", "Card not found")
         return {"id": int(card_id), "removed": True}
+
+    # ------------------------------------------------------------ sales (sellers)
+
+    _DEMO_MOVES = {
+        "preparing": {"shipped"},
+        "shipped": {"in_transit", "delivered", "returned"},
+        "in_transit": {"delivered", "returned"},
+    }
+
+    def get_sales(self, *, status: str | None = None, page: int = 1) -> dict:
+        shipments = self._seller_shipments()
+        if status:
+            shipments = [s for s in shipments if s["status"] == status]
+        page_size = 20
+        total = len(shipments)
+        start = (page - 1) * page_size
+        return {"shipments": [dict(s) for s in shipments[start:start + page_size]], "page": page,
+                "page_size": page_size, "total": total, "pages": max(1, -(-total // page_size))}
+
+    def update_shipment_status(self, shipment_id: int, status: str, *,
+                               carrier: str | None = None, tracking: str | None = None) -> dict:
+        shipment = next((s for s in self._seller_shipments() if s["id"] == int(shipment_id)), None)
+        if shipment is None:
+            raise ApiError(404, "not_found", "This shipment does not exist")
+        if status not in self._DEMO_MOVES.get(shipment["status"], set()):
+            raise ApiError(409, "conflict", "This shipment cannot move to that status")
+        if status == "shipped":
+            if not (carrier or "").strip() or not (tracking or "").strip():
+                raise ApiError(400, "validation_error", "Carrier and tracking number are required to ship")
+            shipment["carrier"], shipment["tracking_number"] = carrier.strip(), tracking.strip()
+        shipment["status"] = status
+        shipment["order_status"] = {"delivered": "delivered", "returned": "cancelled"}.get(status, "shipped")
+        refunded = status == "returned"
+        return {"shipment_id": shipment["id"], "status": status,
+                "order_status": shipment["order_status"], "refunded": refunded}
+
+    def _seller_shipments(self) -> list[dict]:
+        user_id = self._require_session()
+        if self.session.user.seller_id is None:
+            raise ApiError(403, "forbidden", "Only sellers can do this")
+        if user_id not in self._sales:
+            p1, p2, p3 = (self._find_product(i) for i in (1, 4, 6))
+            self._sales[user_id] = [
+                self._demo_shipment(101, 5001, "2026-11-25T10:30:00", "preparing", "paid",
+                                    "Av. Morelos 120, Cuernavaca, 62000", [(p1, 1), (p2, 2)]),
+                self._demo_shipment(102, 5002, "2026-11-22T16:05:00", "shipped", "shipped",
+                                    "Calle Juarez 45, Puebla, 72000", [(p3, 3)], "DHL", "1Z999AA10123456784"),
+                self._demo_shipment(103, 5003, "2026-11-18T09:12:00", "delivered", "delivered",
+                                    "Insurgentes Sur 300, CDMX, 03100", [(p2, 1)], "Estafeta", "EST123456"),
+            ]
+        return self._sales[user_id]
+
+    @staticmethod
+    def _demo_shipment(shipment_id, order_id, ordered_at, status, order_status, address, lines,
+                       carrier=None, tracking=None) -> dict:
+        items = []
+        for product, quantity in lines:
+            price = Decimal(product["price"])
+            items.append({"product_id": product["id"], "name": product["name"], "quantity": quantity,
+                          "unit_price": str(price), "line_total": str(price * quantity), "status": "confirmed"})
+        return {"id": shipment_id, "status": status, "carrier": carrier, "tracking_number": tracking,
+                "shipped_at": None, "order_id": order_id, "ordered_at": ordered_at,
+                "order_status": order_status, "shipping_address": address, "items": items,
+                "total": str(sum(Decimal(i["line_total"]) for i in items))}
+
+    # ------------------------------------------------------------ reviews
+
+    # Products the demo user pretends to have received, so the review form can be tried.
+    _DEMO_DELIVERED = {1, 4, 6}
+
+    def get_reviews(self, product_id: int, *, page: int = 1) -> dict:
+        user_id = self._require_session()
+        if self._find_product(product_id) is None:
+            raise ApiError(404, "not_found", "This product does not exist or is no longer available")
+        reviews = sorted(self._product_reviews(product_id).items(),
+                         key=lambda pair: pair[1]["publication_date"], reverse=True)
+        page_size = 10
+        start = (page - 1) * page_size
+        mine = self._product_reviews(product_id).get(user_id)
+        return {
+            "reviews": [{"rating": r["rating"], "comment": r["comment"], "publication_date": r["publication_date"],
+                         "author": r["author"], "is_mine": uid == user_id}
+                        for uid, r in reviews[start:start + page_size]],
+            "my_review": {"rating": mine["rating"], "comment": mine["comment"]} if mine else None,
+            "can_review": int(product_id) in self._DEMO_DELIVERED,
+            "page": page, "page_size": page_size, "total": len(reviews),
+            "pages": max(1, -(-len(reviews) // page_size)),
+        }
+
+    def save_review(self, product_id: int, rating: int, comment: str | None = None) -> dict:
+        user_id = self._require_session()
+        if int(product_id) not in self._DEMO_DELIVERED:
+            raise ApiError(403, "forbidden", "You can review a product only after it has been delivered to you")
+        if not 1 <= int(rating) <= 5:
+            raise ApiError(400, "validation_error", "'rating' must be between 1 and 5")
+        self._product_reviews(product_id)[user_id] = {
+            "rating": int(rating), "comment": comment or "", "publication_date": "2026-11-28T12:00:00+00:00",
+            "author": self.session.user.name.split(" ")[0] or "Customer",
+        }
+        return {"rating": int(rating), "comment": comment or "", **self._demo_rating(product_id)}
+
+    def delete_review(self, product_id: int) -> dict:
+        user_id = self._require_session()
+        if self._product_reviews(product_id).pop(user_id, None) is None:
+            raise ApiError(404, "not_found", "You have not reviewed this product")
+        return {"deleted": True, **self._demo_rating(product_id)}
+
+    def _product_reviews(self, product_id: int) -> dict[int, dict]:
+        if int(product_id) not in self._reviews:
+            seeded = {}
+            if int(product_id) in (1, 4):
+                seeded = {
+                    -1: {"rating": 5, "comment": "Arrived quickly and works great.",
+                         "publication_date": "2026-11-10T09:00:00+00:00", "author": "Lucia"},
+                    -2: {"rating": 4, "comment": "Good value for the price.",
+                         "publication_date": "2026-11-15T18:30:00+00:00", "author": "Marco"},
+                }
+            self._reviews[int(product_id)] = seeded
+        return self._reviews[int(product_id)]
+
+    def _demo_rating(self, product_id: int) -> dict:
+        ratings = [r["rating"] for r in self._product_reviews(product_id).values()]
+        if not ratings:
+            return {"average_rating": "0.0", "review_count": 0}
+        average = (Decimal(sum(ratings)) / len(ratings)).quantize(Decimal("0.1"))
+        return {"average_rating": str(average), "review_count": len(ratings)}
 
     def _require_session(self) -> int:
         if not self.session.active or self.session.user is None:

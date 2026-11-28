@@ -13,6 +13,7 @@ from ui.views.account_page import AccountPage
 from ui.views.cart_page import CartPage
 from ui.views.product_detail import ProductDetailPage
 from ui.views.product_list import ProductListPage
+from ui.views.sales_page import SalesPage
 from ui.workers import run_in_background
 
 ALL_PRODUCTS = "All products"
@@ -69,6 +70,12 @@ class ShellView(QWidget):
         self.cart_feedback.setObjectName("Muted")
         self.cart_feedback.hide()
         bar.addWidget(self.cart_feedback)
+        self.sales_button = QPushButton("My sales")
+        self.sales_button.setObjectName("Secondary")
+        self.sales_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sales_button.clicked.connect(self._open_sales)
+        self.sales_button.hide()  # shown only to sellers in start()
+        bar.addWidget(self.sales_button)
         self._cart_quantity = 0
         self.user_label = QLabel()
         self.user_label.setObjectName("Muted")
@@ -111,6 +118,8 @@ class ShellView(QWidget):
         self.pages.addWidget(self.detail_page)
         self.pages.addWidget(self.cart_page)
         self.pages.addWidget(self.account_page)
+        self.sales_page = SalesPage(api)
+        self.pages.addWidget(self.sales_page)
         body.addWidget(self.pages, 1)
         outer.addLayout(body, 1)
 
@@ -125,6 +134,8 @@ class ShellView(QWidget):
         self.detail_page.session_expired.connect(self.session_expired.emit)
         self.cart_page.session_expired.connect(self.session_expired.emit)
         self.account_page.session_expired.connect(self.session_expired.emit)
+        self.sales_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
+        self.sales_page.session_expired.connect(self.session_expired.emit)
 
     # ------------------------------------------------------------ public
 
@@ -134,6 +145,8 @@ class ShellView(QWidget):
         self.search.clear()
         self.pages.setCurrentWidget(self.list_page)
         self.cart_page.reset()
+        self.sales_page.reset()
+        self.sales_button.setVisible(user.is_seller)
         self._cart_quantity = 0
         self.cart_button.setText("Cart (0)")
         self._load_categories()
@@ -155,6 +168,10 @@ class ShellView(QWidget):
     def _open_account(self) -> None:
         self.pages.setCurrentWidget(self.account_page)
         self.account_page.load()
+
+    def _open_sales(self) -> None:
+        self.pages.setCurrentWidget(self.sales_page)
+        self.sales_page.load(page=1)
 
     def _add_to_cart(self, product_id: int) -> None:
         self.cart_feedback.setText("Adding…")

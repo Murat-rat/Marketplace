@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 from api_client import ApiClient, ApiError
 from ui import format as fmt
 from ui.image_loader import ImageLoader
+from ui.views.reviews_section import ReviewsSection
 from ui.workers import run_in_background
 
 MAIN_IMAGE = (340, 300)
@@ -48,9 +49,23 @@ class ProductDetailPage(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer.addWidget(scroll, 1)
 
+        # The scroll area holds the product card and, below it, the reviews.
+        content = QWidget()
+        content.setObjectName("Page")
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(14)
+        scroll.setWidget(content)
+
         self.card = QFrame()
         self.card.setObjectName("Card")
-        scroll.setWidget(self.card)
+        content_layout.addWidget(self.card)
+        self.reviews = ReviewsSection(api)
+        self.reviews.rating_changed.connect(self._rating_changed)
+        self.reviews.session_expired.connect(self.session_expired.emit)
+        self.reviews.hide()
+        content_layout.addWidget(self.reviews)
+        content_layout.addStretch(1)
         body = QHBoxLayout(self.card)
         body.setContentsMargins(24, 24, 24, 24)
         body.setSpacing(28)
@@ -125,6 +140,7 @@ class ProductDetailPage(QWidget):
         self._request_id += 1
         request_id = self._request_id
         self.card.hide()
+        self.reviews.hide()
         self.status.setText("Loading product…")
         self.status.show()
         run_in_background(
@@ -158,6 +174,11 @@ class ProductDetailPage(QWidget):
 
         self._show_images(p["images"])
         self.card.show()
+        self.reviews.load(int(p["id"]))
+        self.reviews.show()
+
+    def _rating_changed(self, average, count: int) -> None:
+        self.rating.setText(fmt.rating(average, count))
 
     def _add_current_product(self) -> None:
         if self.product is not None and self.product["available"]:

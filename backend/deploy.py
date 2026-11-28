@@ -77,6 +77,24 @@ FUNCTIONS = {
         "memory": 256,
         "timeout": 10,
     },
+    "sales": {
+        "routes": ["GET /sales", "POST /sales/shipments/{id}/status"],
+        "core": "SALES",    # shipments via sp_update_shipment_status
+        "secure": "SALES",  # only to mark a payment 'refunded' after a return
+        "memory": 256,
+        "timeout": 10,
+    },
+    "reviews": {
+        "routes": [
+            "GET /products/{id}/reviews",
+            "PUT /products/{id}/review",
+            "DELETE /products/{id}/review",
+        ],
+        "core": "REVIEWS",  # purchase check + rating; review rows live in DynamoDB
+        "optional_env": ["REVIEWS_TABLE_NAME"],
+        "memory": 256,
+        "timeout": 10,
+    },
 }
 
 # API Gateway throttling: requests per second (rate) and burst, for the whole

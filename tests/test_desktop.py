@@ -202,6 +202,8 @@ def product(pid, name, available=True):
 
 
 EMPTY_CART = {"items": [], "subtotal": "0.00", "total_quantity": 0, "item_count": 0, "max_items": 50}
+EMPTY_REVIEWS = {"reviews": [], "my_review": None, "can_review": False, "page": 1, "page_size": 10,
+                 "total": 0, "pages": 1}
 
 
 def catalog_router(expired=False):
@@ -215,6 +217,8 @@ def catalog_router(expired=False):
             return FakeResponse(200, {"items": items, "page": params["page"], "page_size": 20, "total": 45, "pages": 3})
         if url.endswith("/cart"):
             return FakeResponse(200, EMPTY_CART)
+        if url.endswith("/reviews"):
+            return FakeResponse(200, EMPTY_REVIEWS)
         if "/products/" in url:
             return FakeResponse(200, {**product(4, "<b>Item 4</b>"), "description": "Nice", "published_at": None,
                                       "category_path": [{"id": 1, "name": "Electronics"}, {"id": 2, "name": "Phones"}],
@@ -426,6 +430,40 @@ def account_router():
     return route
 
 
+# ---------- seller sales screen ----------
+
+SELLER = {**USER, "id": 10, "email": "store@test.com", "seller_id": 3}
+
+
+def sale(shipment_id, status, order_status="paid", name="Item 4"):
+    return {"id": shipment_id, "status": status, "carrier": None, "tracking_number": None, "shipped_at": None,
+            "order_id": 900 + shipment_id, "ordered_at": "2026-11-20T12:00:00", "order_status": order_status,
+            "shipping_address": "<b>Main St 1</b>, Cuernavaca, 62000",
+            "items": [{"product_id": 4, "name": name, "quantity": 2, "unit_price": "99.50",
+                       "line_total": "199.00", "status": "confirmed"}],
+            "total": "199.00"}
+
+
+def sales_router(update_status=200, shipments=None):
+    base = catalog_router()
+    shipments = shipments if shipments is not None else [
+        sale(1, "preparing", name="<i>Item 4</i>"), sale(2, "shipped", "shipped"), sale(3, "delivered", "delivered"),
+    ]
+
+    def route(method, url, params):
+        if url.endswith("/sales"):
+            return FakeResponse(200, {"shipments": shipments, "page": 1, "page_size": 20,
+                                      "total": len(shipments), "pages": 1})
+        if "/sales/shipments/" in url:
+            if update_status != 200:
+                return FakeResponse(update_status, {"error": "conflict",
+                                                    "message": "This shipment cannot move to that status"})
+            return FakeResponse(200, {"shipment_id": 1, "status": "shipped", "order_status": "shipped",
+                                      "refunded": False})
+        return base(method, url, params)
+    return route
+
+
 def test_account_page_loads_and_shows_user_text_safely(qapp, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QLabel
@@ -509,3 +547,242 @@ def test_local_demo_account_data_stays_in_memory(monkeypatch):
     assert demo.get_addresses()[0]["is_default"] is True
     assert card == {"id": 1, "holder_name": "Ana Maria", "brand": "Visa", "last4": "1111", "expiry": "12/99"}
     assert "4111111111111111" not in repr(demo._cards)
+
+
+def seller_window(qapp, monkeypatch, router):
+    from ui.main_window import MainWindow
+    api, sent = make_client(monkeypatch, router)
+    api.session.start("t", 3600, SELLER)
+    win = MainWindow(api)
+    win.resize(1180, 760)
+    win._enter_app()
+    wait_for_tasks(qapp)
+    return win, sent
+
+
+def open_sales(qapp, win):
+    win.home.sales_button.click()
+    wait_for_tasks(qapp)
+    return win.home.sales_page
+
+
+def buttons(page, text):
+    from PySide6.QtWidgets import QPushButton
+    return [b for b in page.rows_host.findChildren(QPushButton) if b.text() == text]
+
+
+def test_sales_button_only_for_sellers(qapp, monkeypatch):
+    win, _ = signed_in_window(qapp, monkeypatch, sales_router())
+    assert not win.home.sales_button.isVisibleTo(win.home)
+    seller, _ = seller_window(qapp, monkeypatch, sales_router())
+    assert seller.home.sales_button.isVisibleTo(seller.home)
+
+
+def test_sales_page_lists_shipments_as_plain_text(qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    assert win.home.pages.currentWidget() is page
+    assert any(r["url"].endswith("/sales") and r["params"] == {"page": 1} for r in sent)
+    labels = page.rows_host.findChildren(QLabel)
+    for text in ("2 × <i>Item 4</i>", "Ship to: <b>Main St 1</b>, Cuernavaca, 62000"):
+        label = next(label for label in labels if label.text() == text)
+        assert label.textFormat() == Qt.TextFormat.PlainText  # buyer/seller text is never HTML
+    # Only the allowed next moves are offered; delivered shipments have none.
+    assert len(buttons(page, "Mark as shipped")) == 1
+    assert len(buttons(page, "Mark in transit")) == 1
+    assert len(buttons(page, "Mark as delivered")) == 1
+
+
+def test_ship_requires_carrier_and_sends_it(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    buttons(page, "Mark as shipped")[0].click()
+    confirm = buttons(page, "Confirm shipment")[0]
+    confirm.click()
+    assert not any("/sales/shipments/" in r["url"] for r in sent)  # blocked in the app
+
+    from PySide6.QtWidgets import QLineEdit
+    carrier, tracking = page.rows_host.findChildren(QLineEdit)[:2]
+    carrier.setText(" DHL ")
+    tracking.setText("1Z999")
+    confirm.click()
+    wait_for_tasks(qapp)
+    request = next(r for r in sent if "/sales/shipments/" in r["url"])
+    assert request["method"] == "POST" and request["url"].endswith("/sales/shipments/1/status")
+    assert request["json"] == {"status": "shipped", "carrier": "DHL", "tracking": "1Z999"}
+    assert "Shipment updated" in page.status.text()
+
+
+def test_other_moves_send_only_the_status(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    buttons(page, "Mark in transit")[0].click()
+    wait_for_tasks(qapp)
+    request = next(r for r in sent if "/sales/shipments/" in r["url"])
+    assert request["url"].endswith("/sales/shipments/2/status") and request["json"] == {"status": "in_transit"}
+
+
+def test_return_asks_for_confirmation(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    monkeypatch.setattr(page, "_confirm_return", lambda: False)
+    buttons(page, "Mark as returned")[0].click()
+    wait_for_tasks(qapp)
+    assert not any("/sales/shipments/" in r["url"] for r in sent)
+
+
+def test_sales_status_filter(qapp, monkeypatch):
+    win, sent = seller_window(qapp, monkeypatch, sales_router())
+    page = open_sales(qapp, win)
+    page.filter.setCurrentIndex(page.filter.findData("shipped"))
+    wait_for_tasks(qapp)
+    assert sent[-1]["params"] == {"page": 1, "status": "shipped"}
+
+
+def test_sales_update_error_is_shown(qapp, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+    win, _ = seller_window(qapp, monkeypatch, sales_router(update_status=409))
+    page = open_sales(qapp, win)
+    buttons(page, "Mark as delivered")[0].click()
+    wait_for_tasks(qapp)
+    assert any(label.text() == "This shipment cannot move to that status"
+               for label in page.rows_host.findChildren(QLabel))
+
+
+def test_local_demo_sales_flow(monkeypatch):
+    from local_demo_api import LocalDemoApi
+
+    monkeypatch.setattr(requests.Session, "request",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no network in demo")))
+    demo = LocalDemoApi(Session())
+    demo.login("buyer@test.com", "x")
+    with pytest.raises(ApiError) as exc:
+        demo.get_sales()
+    assert exc.value.status == 403
+
+    demo.register(name="Store", email="store@test.com", password="x", account_type="seller", store_name="S")
+    first = demo.get_sales()["shipments"][0]
+    with pytest.raises(ApiError):
+        demo.update_shipment_status(first["id"], "shipped")  # carrier required
+    result = demo.update_shipment_status(first["id"], "shipped", carrier="DHL", tracking="1Z")
+    assert result["status"] == "shipped"
+    assert demo.get_sales(status="preparing")["total"] == 0
+
+
+# ---------- reviews on the product page ----------
+
+def reviews_router(*, can_review=True, mine=None, save_status=200):
+    base = catalog_router()
+    reviews = [
+        {"rating": 4, "comment": "<script>alert(1)</script> Nice", "publication_date": "2026-11-25T10:00:00+00:00",
+         "author": "<b>Beto</b>", "is_mine": False},
+    ]
+    if mine:
+        reviews.insert(0, {**mine, "publication_date": "2026-11-26T10:00:00+00:00", "author": "Ana", "is_mine": True})
+
+    def route(method, url, params):
+        if url.endswith("/reviews"):
+            return FakeResponse(200, {"reviews": reviews, "my_review": mine, "can_review": can_review,
+                                      "page": 1, "page_size": 10, "total": len(reviews), "pages": 1})
+        if url.endswith("/review"):
+            if save_status != 200:
+                return FakeResponse(save_status, {"error": "forbidden", "message":
+                                                  "You can review a product only after it has been delivered to you"})
+            if method == "DELETE":
+                return FakeResponse(200, {"deleted": True, "average_rating": "4.0", "review_count": 1})
+            return FakeResponse(200, {"rating": 5, "comment": "", "average_rating": "4.5", "review_count": 2})
+        return base(method, url, params)
+    return route
+
+
+def open_detail(qapp, monkeypatch, router):
+    win, sent = signed_in_window(qapp, monkeypatch, router)
+    win.home.list_page._cards[3].clicked.emit(4)
+    wait_for_tasks(qapp)  # the product...
+    wait_for_tasks(qapp)  # ...and then its reviews
+    return win.home.detail_page, sent
+
+
+def test_reviews_are_listed_as_plain_text(qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router(can_review=False))
+    section = detail.reviews
+    assert section.isVisibleTo(detail)
+    assert any(r["url"].endswith("/products/4/reviews") for r in sent)
+    labels = section.list_host.findChildren(QLabel)
+    for text in ("<script>alert(1)</script> Nice", "<b>Beto</b>"):
+        label = next(label for label in labels if label.text() == text)
+        assert label.textFormat() == Qt.TextFormat.PlainText  # other users' text is never HTML
+    assert not section.write_button.isVisibleTo(section)  # the server said this user cannot review
+
+
+def test_write_review_sends_rating_and_comment(qapp, monkeypatch):
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router())
+    section = detail.reviews
+    assert section.write_button.text() == "Write a review"
+    section.write_button.click()
+    assert section.form.isVisibleTo(section) and not section.delete_button.isVisibleTo(section)
+    section.rating_input.setCurrentIndex(section.rating_input.findData(5))
+    section.comment_input.setPlainText("  Great phone  ")
+    section.save_button.click()
+    wait_for_tasks(qapp)
+    request = next(r for r in sent if r["method"] == "PUT")
+    assert request["url"].endswith("/products/4/review")
+    assert request["json"] == {"rating": 5, "comment": "Great phone"}
+    assert "4.5 (2)" in detail.rating.text()  # product rating refreshed from the server's answer
+    assert not section.form.isVisibleTo(section)
+
+
+def test_edit_prefills_and_delete_asks_first(qapp, monkeypatch):
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router(mine={"rating": 3, "comment": "Ok"}))
+    section = detail.reviews
+    assert section.write_button.text() == "Edit your review"
+    section.write_button.click()
+    assert section.rating_input.currentData() == 3 and section.comment_input.toPlainText() == "Ok"
+
+    monkeypatch.setattr(section, "_confirm_delete", lambda: False)
+    section.delete_button.click()
+    wait_for_tasks(qapp)
+    assert not any(r["method"] == "DELETE" for r in sent)
+
+    monkeypatch.setattr(section, "_confirm_delete", lambda: True)
+    section.delete_button.click()
+    wait_for_tasks(qapp)
+    assert any(r["method"] == "DELETE" and r["url"].endswith("/products/4/review") for r in sent)
+
+
+def test_review_too_long_is_blocked_and_server_errors_shown(qapp, monkeypatch):
+    detail, sent = open_detail(qapp, monkeypatch, reviews_router(save_status=403))
+    section = detail.reviews
+    section.write_button.click()
+    section.comment_input.setPlainText("x" * 1001)
+    section.save_button.click()
+    assert not any(r["method"] == "PUT" for r in sent)
+    assert "1000" in section.form_error.text()
+
+    section.comment_input.setPlainText("fine")
+    section.save_button.click()
+    wait_for_tasks(qapp)
+    assert "delivered" in section.form_error.text()
+    assert section.form.isVisibleTo(section)  # the form stays open to retry
+
+
+def test_local_demo_reviews_flow(monkeypatch):
+    from local_demo_api import LocalDemoApi
+
+    monkeypatch.setattr(requests.Session, "request",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no network in demo")))
+    demo = LocalDemoApi(Session())
+    demo.login("ana.lopez@test.com", "x")
+    assert demo.get_reviews(1)["total"] == 2 and demo.get_reviews(1)["can_review"] is True
+    with pytest.raises(ApiError) as exc:
+        demo.save_review(3, 5)  # not "delivered" in the demo
+    assert exc.value.status == 403
+    result = demo.save_review(1, 3, "ok")
+    assert result["review_count"] == 3 and result["average_rating"] == "4.0"
+    assert demo.save_review(1, 5)["review_count"] == 3  # editing keeps one review per user
+    assert demo.get_reviews(1)["my_review"]["rating"] == 5
+    assert demo.delete_review(1)["review_count"] == 2
