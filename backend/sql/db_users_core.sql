@@ -42,6 +42,8 @@ GRANT SELECT ON marketplace_core.orders      TO 'app_reviews'@'%';
 GRANT SELECT ON marketplace_core.order_items TO 'app_reviews'@'%';
 GRANT SELECT ON marketplace_core.products    TO 'app_reviews'@'%';
 GRANT UPDATE (average_rating, review_count) ON marketplace_core.products TO 'app_reviews'@'%';
+-- Author first name only (migration 007).
+GRANT SELECT (id, name) ON marketplace_core.users TO 'app_reviews'@'%';
 
 -- ---------- account: the user's own addresses ----------
 CREATE USER IF NOT EXISTS 'app_account'@'%' IDENTIFIED BY 'CHANGE_ME';
@@ -75,5 +77,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON marketplace_core.product_images TO 'app_
 GRANT SELECT ON marketplace_core.orders      TO 'app_seller'@'%';
 GRANT SELECT ON marketplace_core.order_items TO 'app_seller'@'%';
 GRANT SELECT ON marketplace_core.shipments   TO 'app_seller'@'%';
+
+-- ---------- sales: seller's shipments (migration 007) ----------
+-- Fulfilment only through sp_update_shipment_status (EXECUTE below).
+-- On a fresh install also skip the three fulfilment SELECTs of app_seller
+-- above: migration 007 revokes them.
+CREATE USER IF NOT EXISTS 'app_sales'@'%' IDENTIFIED BY 'CHANGE_ME';
+GRANT SELECT ON marketplace_core.orders      TO 'app_sales'@'%';
+GRANT SELECT ON marketplace_core.order_items TO 'app_sales'@'%';
+GRANT SELECT ON marketplace_core.shipments   TO 'app_sales'@'%';
+GRANT SELECT ON marketplace_core.products    TO 'app_sales'@'%';
+-- EXECUTE ON PROCEDURE sp_update_shipment_status: see migration 007
+-- (the procedure must exist first, migration 002).
 
 FLUSH PRIVILEGES;

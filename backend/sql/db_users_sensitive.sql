@@ -32,4 +32,9 @@ GRANT UPDATE (status, gateway_reference, paid_at) ON marketplace_sensitive.payme
 CREATE USER IF NOT EXISTS 'app_orders_s'@'%' IDENTIFIED BY 'CHANGE_ME';
 GRANT SELECT (id, order_id, method, amount, status, paid_at) ON marketplace_sensitive.payments TO 'app_orders_s'@'%';
 
+-- ---------- sales: refund a payment when a return cancels the order (migration 007) ----------
+CREATE USER IF NOT EXISTS 'app_sales_s'@'%' IDENTIFIED BY 'CHANGE_ME';
+GRANT SELECT (id, order_id, status) ON marketplace_sensitive.payments TO 'app_sales_s'@'%';
+GRANT UPDATE (status)               ON marketplace_sensitive.payments TO 'app_sales_s'@'%';
+
 FLUSH PRIVILEGES;
