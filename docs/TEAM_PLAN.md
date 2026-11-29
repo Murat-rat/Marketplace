@@ -6,16 +6,19 @@ pull request, runs its SQL, adds its `deploy.env` lines, deploys and merges.
 Read [CLAUDE.md](../CLAUDE.md) first (architecture, security rules, how to add a
 Lambda). This file says **what** each package must build; `CLAUDE.md` says **how**.
 
-| Package | Owner | Branch | Migration | Lambdas |
-|---|---|---|---|---|
-| A. Account + My orders | ______ | `account` | `004_...sql` | `account`, `orders` |
-| B. Checkout + mock payment | Roberto | `checkout` | `005_...sql` | `checkout` |
-| C. Seller products + photos | ______ | `seller-products` | `006_...sql` | `seller` |
-| D. Seller sales + reviews | ______ | `sales-reviews` | `007_...sql` | `sales`, `reviews` |
+| Package | Owner | Branch | Migration | Lambdas | Status |
+|---|---|---|---|---|---|
+| A1. Account | Emiliano | `account` | `004` | `account` | ✅ Merged and live |
+| A2. My orders | Emiliano | **`orders`** (new) | **`008`** (new) | `orders` | ⏳ To do |
+| B. Checkout + mock payment | Roberto | **`checkout`** (new) | `005` | `checkout` | ⏳ To do |
+| C. Seller products + photos | Ricardo | `seller-products` | `006` | `seller` | ✅ Merged and live |
+| D. Seller sales + reviews | Rigoberto | `sales-reviews` | `007` | `sales`, `reviews` | ✅ Merged and live (empty until checkout exists) |
 
-Everyone can start **now**: tests use fake databases, so nobody waits for anyone to
-write code. Only the live deployment has an order: **A and C → B → D** (checkout needs
-addresses and cards; sales need real orders; reviews need delivered orders).
+Merged migrations (`001`–`004`, `006`, `007`) have **already been run** on the real
+databases: never edit them. Any new permission goes in a **new** file with your number.
+
+Tests use fake databases, so nobody waits for anyone to write code. Live, checkout (B) is
+what creates orders; "My orders", sales and reviews only show data once it is deployed.
 
 ---
 
@@ -30,10 +33,15 @@ addresses and cards; sales need real orders; reviews need delivered orders).
 | Private image bucket + pre-signed GET links | `common/s3_urls.py`, `backend/images/upload_images.py` |
 | Helpers | `common/http.py` (`make_handler`, `parse_body`, `parse_query`, `query_int`), `common/validation.py`, `common/errors.py`, `common/db.py` (`transaction("CORE"/"SECURE")`) |
 | Desktop | `desktop/api_client.py`, `ui/workers.py` (`run_in_background`), `ui/widgets.py`, `ui/theme.py`, `ui/format.py` |
-| Test patterns | `tests/test_catalog_lambda.py` (fake MySQL), `tests/test_cart_lambda.py` (`FakeTable` for DynamoDB), `tests/test_desktop.py` (screens) |
+| Account: profile, addresses, cards (`/account/...`) | `backend/lambdas/account`, `ui/views/account_page.py` |
+| **Mock payment gateway** `tokenize_card(number, expiry, cvv)` | `backend/layer/python/common/mock_gateway.py` |
+| Seller sales/shipments (`/sales/...`) and reviews (`/products/{id}/reviews`) | `backend/lambdas/sales`, `backend/lambdas/reviews` |
+| Seller products and photos (`/seller/products/...`) | `backend/lambdas/seller` |
+| Test patterns | `tests/test_catalog_lambda.py` (fake MySQL), `tests/test_cart_lambda.py` (`FakeTable` for DynamoDB), `tests/test_sales_lambda.py` (stored procedure errors), `tests/test_account_lambda.py`, `tests/test_desktop.py` (screens) |
 
 DB users already created (see `backend/sql/db_users_*.sql`): `app_account`, `app_account_s`,
-`app_checkout`, `app_checkout_s`, `app_orders`, `app_orders_s`, `app_seller`, `app_reviews`.
+`app_checkout`, `app_checkout_s`, `app_orders`, `app_orders_s`, `app_seller`, `app_reviews`,
+`app_sales`, `app_sales_s`.
 If yours lacks a permission, grant it in **your** migration (and copy the grant into
 `db_users_*.sql`), only the exact table/columns needed.
 
@@ -79,6 +87,10 @@ Security:
 
 ### A2. My orders (Lambda `orders`, env prefixes `ORDERS_CORE` / `ORDERS_SECURE`)
 
+> **Status:** A1 is merged. Build A2 on a **new branch `orders`** from an up-to-date `main`
+> (not on `account`), and put its permission in a **new `008_orders_refund_grant.sql`**:
+> migration 004 has already been run, so changes to it would never reach the database.
+
 | Route | Does |
 |---|---|
 | `GET /orders?page=` | Own orders, newest first: id, created_at, total, status, item count |
@@ -86,8 +98,13 @@ Security:
 | `POST /orders/{id}/cancel` | `CALL sp_cancel_order(id, user, @was_paid)`; if `@was_paid`, set that order's `approved` payment to `refunded` |
 
 - Map procedure errors (MySQL 1644): `ORDER_NOT_FOUND` → 404, `ORDER_NOT_CANCELLABLE` → 409.
-- Migration 004: `GRANT UPDATE (status) ON marketplace_sensitive.payments TO app_orders_s`
-  (for the refund). Update only `WHERE order_id = %s AND status = 'approved'`.
+- Migration **008** (RDS #2): `GRANT UPDATE (status) ON marketplace_sensitive.payments TO 'app_orders_s'@'%'`
+  (for the refund), and copy that line into `db_users_sensitive.sql`. Update only
+  `WHERE order_id = %s AND status = 'approved'`. `app_orders` (RDS #1) already has everything
+  else: `SELECT` on orders, order_items, shipments, products, product_images and
+  `EXECUTE` on `sp_cancel_order`.
+- See `backend/lambdas/sales/repository.py` for how to call a procedure and turn its
+  MySQL 1644 error into a code (`ProcedureError`).
 
 ### A screens
 - **Account** (top-bar button "My account"): profile, address list with add/edit/delete,
@@ -107,7 +124,22 @@ Security:
 
 ## Package B: Checkout + mock payment (Roberto)
 
+> **Start fresh:** create a **new branch `checkout`** from an up-to-date `main`
+> (`git switch main`, `git pull`, `git switch -c checkout`). Do **not** continue the old
+> `Roberto` branch: its profile editor / payment-methods preview duplicates the account
+> screen that is already merged (package A), and would conflict with it.
+>
+> Already in `main` and live: addresses and cards (`GET /account/addresses`,
+> `GET /account/cards` and `ApiClient.get_addresses()` / `get_cards()`), the gateway's
+> `tokenize_card`, and the sales/reviews screens that will show your orders.
+
 Lambda `checkout`, env prefixes `CHECKOUT_CORE` / `CHECKOUT_SECURE`, plus `CART_TABLE_NAME`.
+
+DB users: `app_checkout` (RDS #1) already has `EXECUTE` on `sp_place_order` and
+`sp_cancel_order`, `SELECT` + `UPDATE (status)` on orders/order_items; `app_checkout_s`
+(RDS #2) already has `SELECT` on cards, `SELECT, INSERT` + `UPDATE (status,
+gateway_reference, paid_at)` on payments. You probably need **no migration**; if you do,
+use `005`.
 
 | Route | Does |
 |---|---|
@@ -120,8 +152,11 @@ Flow (the cart, prices and totals all come from the server, never from the body)
    Map errors: `ADDRESS_NOT_FOUND` → 404; `INVALID_ITEMS` → 400;
    `OUT_OF_STOCK`, `PRODUCT_UNAVAILABLE`, `OWN_PRODUCT`, `TOTAL_TOO_LARGE` → 409.
 4. RDS #2: `INSERT payments (order_id, card_id, method='card', amount=@total, status='pending')`.
-5. `mock_gateway.charge(card_last4, amount)` (you add it to A's module):
+5. `mock_gateway.charge(card_last4, amount)`: **add this one function** to the existing
+   `common/mock_gateway.py` (written by Emiliano; do not change `tokenize_card`):
    approved unless `last4 == "0002"` (declined); returns a reference like `"pay_" + hex`.
+   Test card numbers that pass the Luhn check: `4111111111111111` (approved) and
+   `4000000000000002` (declined).
 6. **Approved**: payment → `approved` + `gateway_reference` + `paid_at`;
    `UPDATE orders SET status='paid' WHERE id=%s AND status='pending'`;
    `UPDATE order_items SET status='confirmed' WHERE order_id=%s AND status='pending'`;
@@ -140,7 +175,8 @@ Security / correctness:
 Screen: **Checkout** page opened from the cart ("Proceed to checkout"): order summary
 (from `GET /cart`), choose address (`GET /account/addresses`) and card
 (`GET /account/cards`), "Pay" button, then a success page with the order number or the
-decline message. Until package A is merged, use a fake API in tests (see `tests/test_desktop.py`).
+decline message. In tests, fake the API responses (see `tests/test_desktop.py`); in the app,
+use the existing `get_addresses()` / `get_cards()` methods instead of writing new ones.
 
 Tests: empty cart; foreign card/address → 404; each procedure error mapping; declined card
 (last4 0002) → 402 and `sp_cancel_order` called; approved → order paid, items confirmed,

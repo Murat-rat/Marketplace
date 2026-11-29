@@ -92,8 +92,9 @@ specified there; if something in the plan seems wrong, say so in the pull reques
 of changing another package's area.
 
 - Branch: from an up-to-date `main`; merge `main` again before opening the pull request.
-- Migrations: use only your package's reserved number (A `004`, B `005`, C `006`, D `007`),
-  one file per package.
+- Migrations: use only your package's reserved number (A `004`, B `005`, C `006`, D `007`,
+  A2 "My orders" `008`), one file per package. **Never edit a migration that is already
+  merged** (it has been run on the real databases); add a new file instead.
 - Shared files (`deploy.py`, `api_client.py`, `shell_view.py`, `db_users_*.sql`,
   `deploy.env.example`): only add your part next to the existing code; never reorganise it.
 - Fill in `.github/pull_request_template.md` (SQL to run, `deploy.env` names, routes).
