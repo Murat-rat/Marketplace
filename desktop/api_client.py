@@ -144,6 +144,11 @@ class ApiClient:
     def remove_cart_item(self, product_id: int) -> dict:
         return self._request("DELETE", f"/cart/items/{int(product_id)}")
 
+    def checkout(self, address_id: int, card_id: int) -> dict:
+        return self._request("POST", "/checkout", {
+            "address_id": int(address_id), "card_id": int(card_id),
+        })
+
     # ------------------------------------------------------------ account
 
     def get_account(self) -> dict:

@@ -138,6 +138,13 @@ class AccountPage(QWidget):
         layout.addWidget(safe)
         self.cards_host = QVBoxLayout()
         layout.addLayout(self.cards_host)
+        card_help = QLabel(
+            "Demo payments only. Never enter a real card. Use test details: "
+            "4111 1111 1111 1111, a future MM/YY expiry, and a 3-digit test CVV."
+        )
+        card_help.setObjectName("Muted")
+        card_help.setWordWrap(True)
+        layout.addWidget(card_help)
         self.add_card_button = QPushButton("Add card")
         self.add_card_button.setObjectName("Secondary")
         self.add_card_button.clicked.connect(lambda: self.card_editor.show())
@@ -146,7 +153,8 @@ class AccountPage(QWidget):
         self.card_editor = QFrame()
         editor = QVBoxLayout(self.card_editor)
         self.card_holder = Field("Cardholder name", max_length=60)
-        self.card_number = Field("Card number", password=True, max_length=19)
+        self.card_number = Field("Card number", password=True, max_length=23,
+                                 placeholder="1234 5678 9012 3456")
         self.card_expiry = Field("Expiry", max_length=5, placeholder="MM/YY")
         self.card_cvv = Field("CVV", password=True, max_length=4)
         for field in (self.card_holder, self.card_number, self.card_expiry, self.card_cvv):
@@ -352,10 +360,12 @@ class AccountPage(QWidget):
         self.card_editor.hide()
 
     def _save_card(self) -> None:
+        number = validation.normalize_card_number(self.card_number.text())
+        expiry = validation.normalize_expiry(self.card_expiry.text())
         fields = (
             (self.card_holder, validation.required_text(self.card_holder.text(), "Cardholder name", 60)),
-            (self.card_number, validation.card_number(self.card_number.text())),
-            (self.card_expiry, validation.expiry(self.card_expiry.text())),
+            (self.card_number, validation.card_number(number)),
+            (self.card_expiry, validation.expiry(expiry)),
             (self.card_cvv, validation.cvv(self.card_cvv.text())),
         )
         for field, error in fields:
@@ -364,8 +374,8 @@ class AccountPage(QWidget):
             return
         details = {
             "holder_name": self.card_holder.text().strip(),
-            "number": self.card_number.text(),
-            "expiry": self.card_expiry.text().strip(),
+            "number": number,
+            "expiry": expiry,
             "cvv": self.card_cvv.text(),
         }
         self.card_number.clear()

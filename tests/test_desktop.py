@@ -530,6 +530,23 @@ def test_card_fields_are_masked_cleared_and_never_sent_elsewhere(qapp, monkeypat
     assert all("4111111111111111" not in str(item) for item in sent if item is not card_request)
 
 
+def test_card_form_normalizes_number_and_backslash_expiry(qapp, monkeypatch):
+    win, sent = signed_in_window(qapp, monkeypatch, account_router())
+    win.home._open_account()
+    wait_for_tasks(qapp)
+    page = win.home.account_page
+    page.card_editor.show()
+    page.card_holder.input.setText("Ana Test")
+    page.card_number.input.setText("4111 1111 1111 1111")
+    page.card_expiry.input.setText("12\\99")
+    page.card_cvv.input.setText("123")
+    page.card_save.click()
+    wait_for_tasks(qapp)
+    request = next(item for item in sent if item["method"] == "POST" and item["url"].endswith("/account/cards"))
+    assert request["json"] == {"holder_name": "Ana Test", "number": "4111111111111111",
+                               "expiry": "12/99", "cvv": "123"}
+
+
 def test_local_demo_account_data_stays_in_memory(monkeypatch):
     from local_demo_api import LocalDemoApi
 

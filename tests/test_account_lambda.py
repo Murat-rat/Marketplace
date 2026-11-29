@@ -195,6 +195,14 @@ def test_card_is_tokenised_and_only_safe_fields_are_returned(account):
     assert listed == [card]
 
 
+def test_card_route_normalizes_formatted_number_and_backslash_expiry(account):
+    status, card = call(account, "POST /account/cards", card_body(
+        number="4111 1111 1111 1111", expiry="12\\99",
+    ))
+    assert status == 201
+    assert card["last4"] == "1111" and card["expiry"] == "12/99"
+
+
 @pytest.mark.parametrize("changes", [
     {"number": "4111111111111112"},
     {"expiry": "01/00"},

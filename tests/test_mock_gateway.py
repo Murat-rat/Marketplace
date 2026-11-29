@@ -24,11 +24,23 @@ def test_tokenises_valid_cards_without_sensitive_data(number, brand):
     assert number not in repr(result)
 
 
-@pytest.mark.parametrize("number", ["4111111111111112", "123", "4111 1111 1111 1111", "x" * 16])
+@pytest.mark.parametrize("number", ["4111111111111112", "123", "x" * 16])
 def test_rejects_bad_card_numbers(number):
     with pytest.raises(ValidationError) as exc:
         tokenize_card(number, "12/99", "123")
     assert exc.value.field == "number"
+
+
+@pytest.mark.parametrize("number", ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111"])
+def test_accepts_formatted_card_numbers(number):
+    result = tokenize_card(number, "12/99", "123")
+    assert result["brand"] == "Visa" and result["last4"] == "1111"
+
+
+@pytest.mark.parametrize("expiry", ["1299", "12\\99", "12-99"])
+def test_normalizes_common_expiry_formats(expiry):
+    result = tokenize_card("4111111111111111", expiry, "123")
+    assert result["brand"] == "Visa"
 
 
 @pytest.mark.parametrize("expiry", ["00/30", "13/30", "1/30", "01/00", "text"])

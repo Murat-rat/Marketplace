@@ -38,8 +38,25 @@ def _brand(number: str) -> str:
     return "Card"
 
 
+def normalize_card_number(number: str) -> str:
+    """Accept spaces and hyphens used only as visual separators."""
+    return re.sub(r"[\s-]", "", number) if isinstance(number, str) else number
+
+
+def normalize_expiry(expiry: str) -> str:
+    """Normalize common month/year separators to MM/YY."""
+    if not isinstance(expiry, str):
+        return expiry
+    value = expiry.strip().replace("\\", "/").replace("-", "/")
+    if re.fullmatch(r"[0-9]{4}", value):
+        value = f"{value[:2]}/{value[2:]}"
+    return value
+
+
 def tokenize_card(number: str, expiry: str, cvv: str) -> dict:
     """Validate and tokenise card details, returning only safe metadata."""
+    number = normalize_card_number(number)
+    expiry = normalize_expiry(expiry)
     if not isinstance(number, str) or not _NUMBER_RE.fullmatch(number) or not _passes_luhn(number):
         raise ValidationError("Card number is invalid", "number")
 
@@ -59,3 +76,10 @@ def tokenize_card(number: str, expiry: str, cvv: str) -> dict:
         "last4": number[-4:],
         "brand": _brand(number),
     }
+
+
+def charge_saved_card(token: str) -> dict:
+    """Approve a demo payment using an opaque saved-card token only."""
+    if not isinstance(token, str) or not token.startswith("tok_"):
+        return {"approved": False, "reference": None}
+    return {"approved": True, "reference": "demo_" + secrets.token_hex(12)}

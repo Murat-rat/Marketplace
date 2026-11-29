@@ -60,6 +60,14 @@ FUNCTIONS = {
         "memory": 256,
         "timeout": 10,
     },
+    "checkout": {
+        "routes": ["POST /checkout"],
+        "core": "CHECKOUT",
+        "secure": "CHECKOUT",
+        "optional_env": ["CART_TABLE_NAME"],
+        "memory": 256,
+        "timeout": 15,
+    },
     "account": {
         "routes": [
             "GET /account",

@@ -4,12 +4,13 @@ The server repeats every check; these rules mirror backend/layer/python/common/v
 Each function returns an error message, or None when the value is fine.
 """
 
+import datetime as dt
 import re
 from decimal import Decimal, InvalidOperation
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _PHONE_RE = re.compile(r"^\+?[0-9]{7,14}$")
-_EXPIRY_RE = re.compile(r"^(0[1-9]|1[0-2])/[0-9]{2}$")
+_EXPIRY_RE = re.compile(r"^(0[1-9]|1[0-2])/([0-9]{2})$")
 
 
 def name(value: str) -> str | None:
@@ -63,7 +64,13 @@ def required_text(value: str, label: str, maximum: int) -> str | None:
     return None
 
 
+def normalize_card_number(value: str) -> str:
+    """Strip visual separators so users can paste a formatted number."""
+    return re.sub(r"[\s-]", "", value)
+
+
 def card_number(value: str) -> str | None:
+    value = normalize_card_number(value)
     if not value.isdigit() or not 13 <= len(value) <= 19:
         return "Card number must contain 13 to 19 digits."
     total = 0
@@ -78,9 +85,21 @@ def card_number(value: str) -> str | None:
     return None
 
 
+def normalize_expiry(value: str) -> str:
+    value = value.strip().replace("\\", "/").replace("-", "/")
+    if re.fullmatch(r"[0-9]{4}", value):
+        value = f"{value[:2]}/{value[2:]}"
+    return value
+
+
 def expiry(value: str) -> str | None:
-    if not _EXPIRY_RE.fullmatch(value.strip()):
+    match = _EXPIRY_RE.fullmatch(normalize_expiry(value))
+    if not match:
         return "Expiry must use MM/YY."
+    month, short_year = int(match.group(1)), int(match.group(2))
+    today = dt.datetime.now(dt.timezone.utc)
+    if (2000 + short_year, month) < (today.year, today.month):
+        return "Card has expired."
     return None
 
 

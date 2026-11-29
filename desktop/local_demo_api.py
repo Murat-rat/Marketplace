@@ -57,6 +57,7 @@ class LocalDemoApi:
     def __init__(self, session: Session):
         self.session = session
         self._next_user_id = 1
+        self._next_order_id = 1
         self._users_by_email: dict[str, dict] = {}
         self._carts: dict[int, dict[int, int]] = {}
         self._profiles: dict[int, dict] = {}
@@ -204,6 +205,33 @@ class LocalDemoApi:
         user_id = self._require_session()
         self._carts.setdefault(user_id, {}).pop(product_id, None)
         return {"product_id": product_id, "removed": True}
+
+    def checkout(self, address_id: int, card_id: int) -> dict:
+        user_id = self._require_session()
+        address = next((row for row in self._addresses[user_id] if row["id"] == int(address_id)), None)
+        card = next((row for row in self._cards[user_id] if row["id"] == int(card_id)), None)
+        if address is None:
+            raise ApiError(404, "not_found", "Choose one of your saved addresses")
+        if card is None:
+            raise ApiError(404, "not_found", "Choose one of your saved payment cards")
+        cart = self._carts.setdefault(user_id, {})
+        if not cart:
+            raise ApiError(409, "conflict", "Your cart is empty")
+        subtotal = Decimal("0.00")
+        products = []
+        for product_id, quantity in cart.items():
+            product = self._find_product(product_id)
+            if product is None or product["stock"] < quantity:
+                raise ApiError(409, "conflict", "A product in your cart is no longer available")
+            subtotal += Decimal(str(product["price"])) * quantity
+            products.append((product, quantity))
+        for product, quantity in products:
+            product["stock"] -= quantity
+        order_id = self._next_order_id
+        self._next_order_id += 1
+        cart.clear()
+        return {"order_id": order_id, "status": "paid", "total": str(subtotal),
+                "payment_status": "approved", "payment_reference": f"local-demo-{order_id}"}
 
     # ------------------------------------------------------------ account
 
