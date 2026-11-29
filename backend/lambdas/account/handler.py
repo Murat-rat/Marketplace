@@ -4,7 +4,7 @@ from common import db, validation
 from common.auth_jwt import require_auth
 from common.errors import Conflict, NotFound, ValidationError
 from common.http import make_handler, parse_body
-from common.mock_gateway import tokenize_card
+from common.mock_gateway import normalize_card_number, normalize_expiry, tokenize_card
 
 import repository as repo
 
@@ -130,8 +130,10 @@ def post_card(event):
     principal = require_auth(event)
     body = parse_body(event, {"holder_name", "number", "expiry", "cvv"})
     holder_name = validation.string(body, "holder_name", min_len=2, max_len=60)
-    number = validation.string(body, "number", min_len=13, max_len=19)
-    expiry = validation.string(body, "expiry", min_len=5, max_len=5)
+    number = validation.string(body, "number", min_len=13, max_len=23)
+    number = normalize_card_number(number)
+    expiry = validation.string(body, "expiry", min_len=4, max_len=5)
+    expiry = normalize_expiry(expiry)
     cvv = validation.string(body, "cvv", min_len=3, max_len=4, strip=False)
     tokenised = tokenize_card(number, expiry, cvv)
     body.pop("number", None)

@@ -2,7 +2,8 @@
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from api_client import ApiClient, ApiError
@@ -13,6 +14,7 @@ from ui.workers import run_in_background
 class CartPage(QWidget):
     continue_shopping = Signal()
     cart_loaded = Signal(object)
+    checkout_completed = Signal(object)
     session_expired = Signal()
 
     def __init__(self, api: ApiClient, parent=None):
@@ -20,6 +22,7 @@ class CartPage(QWidget):
         self.api = api
         self._request_id = 0
         self._notice_after_load: str | None = None
+        self._cart_available = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -65,6 +68,11 @@ class CartPage(QWidget):
         self.summary = QLabel()
         self.summary.setObjectName("FieldLabel")
         footer.addWidget(self.summary)
+        self.checkout_button = QPushButton("Proceed to payment")
+        self.checkout_button.setObjectName("Primary")
+        self.checkout_button.setEnabled(False)
+        self.checkout_button.clicked.connect(self._prepare_checkout)
+        footer.addWidget(self.checkout_button)
         outer.addLayout(footer)
 
     def load(self, notice: str | None = None) -> None:
@@ -88,6 +96,8 @@ class CartPage(QWidget):
         self.empty.hide()
         self.status.clear()
         self.summary.clear()
+        self.checkout_button.setEnabled(False)
+        self._cart_available = False
         self.scroll.setEnabled(True)
 
     def _on_loaded(self, request_id: int, data: dict) -> None:
@@ -99,6 +109,8 @@ class CartPage(QWidget):
             self.status.setText(self._notice_after_load or "")
             self.empty.show()
             self.summary.setText("Subtotal: $0.00")
+            self.checkout_button.setEnabled(False)
+            self._cart_available = False
         else:
             self.status.setText(self._notice_after_load or "")
             self.empty.hide()
@@ -107,6 +119,10 @@ class CartPage(QWidget):
             self.summary.setText(
                 f"{data['total_quantity']} item(s) · Subtotal: {fmt.money(data['subtotal'])}"
             )
+            self._cart_available = all(item["available"] for item in items)
+            self.checkout_button.setEnabled(self._cart_available)
+            if not self._cart_available:
+                self.status.setText("Remove unavailable products before checking out.")
         self._notice_after_load = None
         self.cart_loaded.emit(data)
 
@@ -120,6 +136,8 @@ class CartPage(QWidget):
         self.scroll.setEnabled(True)
         self.status.setText(err.message)
         self.summary.clear()
+        self.checkout_button.setEnabled(False)
+        self._cart_available = False
 
     def _clear_rows(self) -> None:
         while self.rows_layout.count() > 1:
@@ -214,3 +232,82 @@ class CartPage(QWidget):
             return
         self.scroll.setEnabled(True)
         self.load(notice=err.message)
+
+    def _prepare_checkout(self) -> None:
+        if not self._cart_available:
+            return
+        self.checkout_button.setEnabled(False)
+        self.status.setText("Loading your saved payment options…")
+        run_in_background(
+            lambda: (self.api.get_addresses(), self.api.get_cards()),
+            self._show_checkout_dialog,
+            self._checkout_failed,
+        )
+
+    def _show_checkout_dialog(self, data: tuple[list[dict], list[dict]]) -> None:
+        addresses, cards = data
+        self.checkout_button.setEnabled(self._cart_available)
+        self.status.clear()
+        if not addresses or not cards:
+            QMessageBox.information(
+                self, "Payment options needed",
+                "Add a saved shipping address and demo payment card in My account before checking out.",
+            )
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Complete your order")
+        layout = QVBoxLayout(dialog)
+        note = QLabel("Demo payment only. No real charge will be made.")
+        note.setObjectName("Muted")
+        layout.addWidget(note)
+        form = QFormLayout()
+        address_box = QComboBox()
+        for address in addresses:
+            label = address.get("label") or "Address"
+            if address.get("is_default"):
+                label = f"Default · {label}"
+            display = f"{label} — {address['address_line']}, {address['city']} {address['postal_code']}"
+            address_box.addItem(display, int(address["id"]))
+        card_box = QComboBox()
+        for card in cards:
+            display = f"{card.get('brand') or 'Card'} ending in {card['last4']} · expires {card['expiry']}"
+            card_box.addItem(display, int(card["id"]))
+        form.addRow("Shipping address", address_box)
+        form.addRow("Payment card", card_box)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Pay now")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._place_order(int(address_box.currentData()), int(card_box.currentData()))
+
+    def _place_order(self, address_id: int, card_id: int) -> None:
+        self.checkout_button.setEnabled(False)
+        self.scroll.setEnabled(False)
+        self.status.setText("Processing your demo payment…")
+        run_in_background(
+            lambda: self.api.checkout(address_id, card_id),
+            self._checkout_succeeded,
+            self._checkout_failed,
+        )
+
+    def _checkout_succeeded(self, result: dict) -> None:
+        self.status.clear()
+        self.scroll.setEnabled(True)
+        self.checkout_button.setEnabled(False)
+        self.checkout_completed.emit(result)
+        self.load(notice=f"Order #{result['order_id']} was paid successfully.")
+
+    def _checkout_failed(self, err: ApiError) -> None:
+        if err.session_expired:
+            self.session_expired.emit()
+            return
+        self.scroll.setEnabled(True)
+        self.checkout_button.setEnabled(self._cart_available)
+        self.status.setText(err.message)

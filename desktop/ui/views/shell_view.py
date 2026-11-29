@@ -72,6 +72,13 @@ class ShellView(QWidget):
         self.cart_feedback.setObjectName("Muted")
         self.cart_feedback.hide()
         bar.addWidget(self.cart_feedback)
+        self.payment_toast = QLabel(self)
+        self.payment_toast.setObjectName("PaymentToast")
+        self.payment_toast.setStyleSheet(
+            "background:#e8f5ec;color:#1e5631;border:1px solid #b9dfc4;"
+            "border-radius:8px;padding:10px 16px;font-weight:600;"
+        )
+        self.payment_toast.hide()
         self.sales_button = QPushButton("My sales")
         self.sales_button.setObjectName("Secondary")
         self.sales_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -141,6 +148,7 @@ class ShellView(QWidget):
         self.detail_page.add_to_cart.connect(self._add_to_cart)
         self.cart_page.continue_shopping.connect(lambda: self.pages.setCurrentWidget(self.list_page))
         self.cart_page.cart_loaded.connect(self._cart_loaded)
+        self.cart_page.checkout_completed.connect(self._checkout_completed)
         self.account_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
         self.list_page.session_expired.connect(self.session_expired.emit)
         self.detail_page.session_expired.connect(self.session_expired.emit)
@@ -182,6 +190,26 @@ class ShellView(QWidget):
     def _cart_load_failed(self, err: ApiError) -> None:
         if err.session_expired:
             self.session_expired.emit()
+
+    def _checkout_completed(self, result: dict) -> None:
+        self._cart_loaded({"total_quantity": 0})
+        self.payment_toast.setText(f"Payment completed successfully · Order #{result['order_id']}")
+        self.payment_toast.adjustSize()
+        self._position_payment_toast()
+        self.payment_toast.show()
+        self.payment_toast.raise_()
+        QTimer.singleShot(4000, self.payment_toast.hide)
+
+    def _position_payment_toast(self) -> None:
+        self.payment_toast.move(
+            max(12, self.width() - self.payment_toast.width() - 28),
+            max(12, self.height() - self.payment_toast.height() - 24),
+        )
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "payment_toast") and self.payment_toast.isVisible():
+            self._position_payment_toast()
 
     def _open_cart(self) -> None:
         self.pages.setCurrentWidget(self.cart_page)

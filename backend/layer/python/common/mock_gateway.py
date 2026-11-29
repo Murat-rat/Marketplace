@@ -38,8 +38,25 @@ def _brand(number: str) -> str:
     return "Card"
 
 
+def normalize_card_number(number: str) -> str:
+    """Accept spaces and hyphens used only as visual separators."""
+    return re.sub(r"[\s-]", "", number) if isinstance(number, str) else number
+
+
+def normalize_expiry(expiry: str) -> str:
+    """Normalize common month/year separators to MM/YY."""
+    if not isinstance(expiry, str):
+        return expiry
+    value = expiry.strip().replace("\\", "/").replace("-", "/")
+    if re.fullmatch(r"[0-9]{4}", value):
+        value = f"{value[:2]}/{value[2:]}"
+    return value
+
+
 def tokenize_card(number: str, expiry: str, cvv: str) -> dict:
     """Validate and tokenise card details, returning only safe metadata."""
+    number = normalize_card_number(number)
+    expiry = normalize_expiry(expiry)
     if not isinstance(number, str) or not _NUMBER_RE.fullmatch(number) or not _passes_luhn(number):
         raise ValidationError("Card number is invalid", "number")
 
@@ -59,3 +76,20 @@ def tokenize_card(number: str, expiry: str, cvv: str) -> dict:
         "last4": number[-4:],
         "brand": _brand(number),
     }
+
+
+# A saved card whose last four digits are these is always declined, so the
+# "payment rejected" path can be demonstrated (e.g. 4000 0000 0000 0002).
+DECLINED_LAST4 = "0002"
+
+
+def charge_saved_card(token: str, last4: str) -> dict:
+    """Charge a saved card by its opaque token (demo: no money moves).
+
+    Returns {"approved": bool, "reference": str}. The reference identifies the
+    attempt in both cases, so a declined payment can be recorded too.
+    """
+    reference = "demo_" + secrets.token_hex(12)
+    if not isinstance(token, str) or not token.startswith("tok_") or last4 == DECLINED_LAST4:
+        return {"approved": False, "reference": reference}
+    return {"approved": True, "reference": reference}
