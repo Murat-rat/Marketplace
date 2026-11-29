@@ -127,6 +127,7 @@ ROUTE_THROTTLE = {
     "POST /login": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5},
     "POST /register": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5},
     "POST /seller/products/{id}/images/upload-url": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5},
+    "POST /checkout": {"ThrottlingRateLimit": 1, "ThrottlingBurstLimit": 3},
 }
 
 

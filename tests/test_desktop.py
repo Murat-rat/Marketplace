@@ -803,3 +803,76 @@ def test_local_demo_reviews_flow(monkeypatch):
     assert demo.save_review(1, 5)["review_count"] == 3  # editing keeps one review per user
     assert demo.get_reviews(1)["my_review"]["rating"] == 5
     assert demo.delete_review(1)["review_count"] == 2
+
+
+# ---------- checkout (cart page) ----------
+
+BUYABLE_CART = {
+    "items": [{"product_id": 4, "name": "Item 4", "unit_price": "99.50", "quantity": 2, "stock": 3,
+               "max_quantity": 3, "available": True, "line_total": "199.00"}],
+    "subtotal": "199.00", "total_quantity": 2, "item_count": 1, "max_items": 50,
+}
+SAVED_ADDRESSES = [{"id": 3, "label": "<b>Home</b>", "address_line": "1 Main St", "city": "Cuernavaca",
+                    "postal_code": "62000", "is_default": True}]
+SAVED_CARDS = [{"id": 5, "holder_name": "Ana", "brand": "Visa", "last4": "1111", "expiry": "12/30"}]
+
+
+def checkout_router(*, checkout_status=201, cards=SAVED_CARDS, cart=BUYABLE_CART):
+    base = catalog_router()
+
+    def route(method, url, params):
+        if url.endswith("/cart"):
+            return FakeResponse(200, cart)
+        if url.endswith("/account/addresses"):
+            return FakeResponse(200, {"addresses": SAVED_ADDRESSES})
+        if url.endswith("/account/cards"):
+            return FakeResponse(200, {"cards": cards})
+        if url.endswith("/checkout"):
+            if checkout_status == 402:
+                return FakeResponse(402, {"error": "payment_declined",
+                                          "message": "The demo payment was declined. Your cart is unchanged"})
+            return FakeResponse(checkout_status, {"order_id": 101, "status": "paid", "total": "199.00",
+                                                  "payment_status": "approved", "payment_reference": "demo_x"})
+        return base(method, url, params)
+    return route
+
+
+def open_cart(qapp, monkeypatch, router):
+    win, sent = signed_in_window(qapp, monkeypatch, router)
+    win.home._open_cart()
+    wait_for_tasks(qapp)
+    return win, win.home.cart_page, sent
+
+
+def test_checkout_sends_only_ids_and_shows_success(qapp, monkeypatch):
+    win, page, sent = open_cart(qapp, monkeypatch, checkout_router())
+    assert page.checkout_button.isEnabled()
+    page._place_order(3, 5)
+    assert not page.checkout_button.isEnabled()  # no double submit while it runs
+    wait_for_tasks(qapp)
+    request = next(r for r in sent if r["url"].endswith("/checkout"))
+    assert request["method"] == "POST" and request["json"] == {"address_id": 3, "card_id": 5}
+    assert "Order #101" in win.home.payment_toast.text()
+
+
+def test_declined_payment_message_and_retry(qapp, monkeypatch):
+    _, page, _ = open_cart(qapp, monkeypatch, checkout_router(checkout_status=402))
+    page._place_order(3, 5)
+    wait_for_tasks(qapp)
+    assert "declined" in page.status.text()
+    assert page.checkout_button.isEnabled()  # the cart is kept, so the buyer can try another card
+
+
+def test_checkout_needs_saved_card(qapp, monkeypatch):
+    import ui.views.cart_page as cart_page
+    shown = []
+    monkeypatch.setattr(cart_page.QMessageBox, "information", lambda *args: shown.append(args[1]))
+    _, page, sent = open_cart(qapp, monkeypatch, checkout_router(cards=[]))
+    page.checkout_button.click()
+    wait_for_tasks(qapp)
+    assert shown and not any(r["url"].endswith("/checkout") for r in sent)
+
+
+def test_checkout_disabled_with_unavailable_items(qapp, monkeypatch):
+    _, page, _ = open_cart(qapp, monkeypatch, checkout_router(cart=CART))
+    assert not page.checkout_button.isEnabled()

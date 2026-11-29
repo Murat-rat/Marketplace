@@ -97,12 +97,38 @@ def cancel_order(cur, *, order_id: int, user_id: int) -> None:
         raise
 
 
-def record_payment(cur, *, order_id: int, card_id: int, amount, reference: str) -> None:
-    cur.execute(
-        """INSERT INTO payments (order_id, card_id, method, amount, status, gateway_reference, paid_at)
-           VALUES (%s, %s, 'card', %s, 'approved', %s, UTC_TIMESTAMP())""",
-        (order_id, card_id, amount, reference),
-    )
+def record_payment(cur, *, order_id: int, card_id: int, amount, reference: str, approved: bool) -> None:
+    """One row per attempt: 'approved' (with paid_at) or 'rejected' (without)."""
+    if approved:
+        cur.execute(
+            """INSERT INTO payments (order_id, card_id, method, amount, status, gateway_reference, paid_at)
+               VALUES (%s, %s, 'card', %s, 'approved', %s, UTC_TIMESTAMP())""",
+            (order_id, card_id, amount, reference),
+        )
+    else:
+        cur.execute(
+            """INSERT INTO payments (order_id, card_id, method, amount, status, gateway_reference)
+               VALUES (%s, %s, 'card', %s, 'rejected', %s)""",
+            (order_id, card_id, amount, reference),
+        )
+
+
+# ---------- per-user checkout lock (MySQL named lock; needs no table privileges) ----------
+
+def _lock_name(user_id: int) -> str:
+    return f"marketplace_checkout_{int(user_id)}"
+
+
+def acquire_checkout_lock(cur, user_id: int) -> bool:
+    """True if this connection now holds the user's checkout lock (no waiting)."""
+    cur.execute("SELECT GET_LOCK(%s, 0) AS locked", (_lock_name(user_id),))
+    row = cur.fetchone()
+    return bool(row and row["locked"] == 1)
+
+
+def release_checkout_lock(cur, user_id: int) -> None:
+    cur.execute("SELECT RELEASE_LOCK(%s) AS released", (_lock_name(user_id),))
+    cur.fetchone()
 
 
 def mark_payment_refunded(cur, order_id: int) -> None:

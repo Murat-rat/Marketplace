@@ -5,7 +5,7 @@ import datetime as dt
 import pytest
 
 from common.errors import ValidationError
-from common.mock_gateway import tokenize_card
+from common.mock_gateway import charge_saved_card, tokenize_card
 
 
 @pytest.mark.parametrize("number, brand", [
@@ -55,3 +55,25 @@ def test_rejects_bad_cvv(cvv):
     with pytest.raises(ValidationError) as exc:
         tokenize_card("4111111111111111", "12/99", cvv)
     assert exc.value.field == "cvv"
+
+
+# ---------- charges ----------
+
+def test_charge_approves_a_saved_card():
+    result = charge_saved_card("tok_" + "a" * 32, "1111")
+    assert result["approved"] is True and result["reference"].startswith("demo_")
+
+
+@pytest.mark.parametrize("token, last4", [
+    ("tok_" + "a" * 32, "0002"),     # the documented "declined" test card
+    ("not-a-token", "1111"),
+    (None, "1111"),
+])
+def test_charge_declines(token, last4):
+    result = charge_saved_card(token, last4)
+    assert result["approved"] is False and result["reference"].startswith("demo_")
+
+
+def test_declined_test_card_can_be_saved_then_is_declined():
+    card = tokenize_card("4000000000000002", "12/99", "123")
+    assert charge_saved_card(card["token"], card["last4"])["approved"] is False

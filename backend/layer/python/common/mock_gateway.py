@@ -78,8 +78,18 @@ def tokenize_card(number: str, expiry: str, cvv: str) -> dict:
     }
 
 
-def charge_saved_card(token: str) -> dict:
-    """Approve a demo payment using an opaque saved-card token only."""
-    if not isinstance(token, str) or not token.startswith("tok_"):
-        return {"approved": False, "reference": None}
-    return {"approved": True, "reference": "demo_" + secrets.token_hex(12)}
+# A saved card whose last four digits are these is always declined, so the
+# "payment rejected" path can be demonstrated (e.g. 4000 0000 0000 0002).
+DECLINED_LAST4 = "0002"
+
+
+def charge_saved_card(token: str, last4: str) -> dict:
+    """Charge a saved card by its opaque token (demo: no money moves).
+
+    Returns {"approved": bool, "reference": str}. The reference identifies the
+    attempt in both cases, so a declined payment can be recorded too.
+    """
+    reference = "demo_" + secrets.token_hex(12)
+    if not isinstance(token, str) or not token.startswith("tok_") or last4 == DECLINED_LAST4:
+        return {"approved": False, "reference": reference}
+    return {"approved": True, "reference": reference}
