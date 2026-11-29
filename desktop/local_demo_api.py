@@ -9,7 +9,8 @@ title says "Local demo" so this mode cannot be mistaken for the real app.
 
 from decimal import Decimal
 
-from api_client import MAX_IMAGE_BYTES, ApiError, detect_image_type
+from api_client import ApiError
+from api_client import MAX_IMAGE_BYTES, detect_image_type
 from session import Session
 
 

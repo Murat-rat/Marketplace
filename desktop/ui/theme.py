@@ -175,4 +175,17 @@ QPushButton#Thumb:hover {{
     padding: 3px 10px;
     font-weight: 600;
 }}
+QSpinBox {{
+    background: {CARD};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 7px 9px;
+    selection-background-color: {PRIMARY};
+}}
+QSpinBox:focus {{
+    border: 1px solid {PRIMARY};
+}}
+QSpinBox[invalid="true"] {{
+    border: 1px solid {DANGER};
+}}
 """
