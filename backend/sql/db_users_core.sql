@@ -72,7 +72,8 @@ GRANT SELECT ON marketplace_core.product_images TO 'app_orders'@'%';
 
 -- ---------- seller: products, images, fulfilment ----------
 CREATE USER IF NOT EXISTS 'app_seller'@'%' IDENTIFIED BY 'CHANGE_ME';
-GRANT SELECT, UPDATE ON marketplace_core.sellers          TO 'app_seller'@'%';
+-- Only "is my store still active?" (migration 006); never other stores' data.
+GRANT SELECT (id, is_active) ON marketplace_core.sellers   TO 'app_seller'@'%';
 GRANT SELECT          ON marketplace_core.categories       TO 'app_seller'@'%';
 -- Products: only the columns a seller manages (migration 006).
 GRANT SELECT,
