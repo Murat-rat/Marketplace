@@ -11,6 +11,21 @@ from session import Session
 TIMEOUT_SECONDS = 20
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
+# Photo formats a seller may upload: content type -> test on the first bytes
+# (same rules the seller Lambda applies after the upload).
+_IMAGE_SIGNATURES = {
+    "image/jpeg": lambda b: b[:3] == b"\xff\xd8\xff",
+    "image/png": lambda b: b[:8] == b"\x89PNG\r\n\x1a\n",
+    "image/webp": lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP",
+}
+_SELLER_PRODUCT_FIELDS = ("category_id", "name", "description", "price", "stock", "is_active")
+
+
+def detect_image_type(data: bytes) -> str | None:
+    """Content type of a JPEG/PNG/WebP file judged by its content, or None."""
+    head = bytes(data[:16])
+    return next((ct for ct, looks_right in _IMAGE_SIGNATURES.items() if looks_right(head)), None)
+
 
 class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str, field: str | None = None):
@@ -209,3 +224,63 @@ class ApiClient:
                 return bytes(data)
         except requests.RequestException:
             raise ApiError(0, "network", "Could not download the image") from None
+
+    # ------------------------------------------------------------ seller
+
+    def get_seller_products(self, page: int = 1, q: str = "") -> dict:
+        params = {"page": int(page)}
+        if q.strip():
+            params["q"] = q.strip()[:120]
+        return self._request("GET", "/seller/products", params=params)
+
+    def create_seller_product(self, *, category_id: int, name: str, price, stock: int,
+                              description: str | None = None) -> dict:
+        body = {"category_id": int(category_id), "name": name, "price": str(price), "stock": int(stock)}
+        if description:
+            body["description"] = description
+        return self._request("POST", "/seller/products", body)
+
+    def update_seller_product(self, product_id: int, changes: dict) -> dict:
+        body = {k: changes[k] for k in _SELLER_PRODUCT_FIELDS if k in changes}
+        if "price" in body:
+            body["price"] = str(body["price"])  # money travels as text, never as float
+        if not body:
+            raise ApiError(400, "validation_error", "There is nothing to change.")
+        return self._request("PATCH", f"/seller/products/{int(product_id)}", body)
+
+    def add_product_image(self, product_id: int, data: bytes) -> dict:
+        """Upload a photo: ask for a pre-signed POST, send the file to S3, then confirm it.
+
+        The S3 upload uses the image session, which never carries the login token.
+        """
+        product_id = int(product_id)
+        if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_IMAGE_BYTES:
+            raise ApiError(400, "validation_error", "The photo must be between 1 byte and 5 MB.")
+        content_type = detect_image_type(data)
+        if content_type is None:
+            raise ApiError(400, "validation_error", "Only JPEG, PNG or WebP photos are accepted.")
+
+        upload = self._request("POST", f"/seller/products/{product_id}/images/upload-url",
+                               {"content_type": content_type})
+        url, fields, key = upload.get("url"), upload.get("fields"), upload.get("key")
+        failed = ApiError(502, "upload", "The photo could not be uploaded. Try again.")
+        if not (isinstance(url, str) and url.startswith("https://")
+                and isinstance(fields, dict) and isinstance(key, str)):
+            raise failed
+        try:
+            resp = self._images.post(
+                url, data=fields, files={"file": ("image", bytes(data), content_type)},
+                timeout=TIMEOUT_SECONDS, allow_redirects=False,
+            )
+        except requests.RequestException:
+            raise ApiError(0, "network", "Could not upload the photo. Check your internet connection.") from None
+        if not 200 <= resp.status_code < 300:
+            raise failed
+        return self._request("POST", f"/seller/products/{product_id}/images", {"key": key})
+
+    def set_primary_image(self, product_id: int, image_id: int) -> dict:
+        return self._request("PATCH", f"/seller/products/{int(product_id)}/images/{int(image_id)}",
+                             {"is_primary": True})
+
+    def delete_product_image(self, product_id: int, image_id: int) -> dict:
+        return self._request("DELETE", f"/seller/products/{int(product_id)}/images/{int(image_id)}")

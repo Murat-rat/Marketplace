@@ -5,6 +5,7 @@ Each function returns an error message, or None when the value is fine.
 """
 
 import re
+from decimal import Decimal, InvalidOperation
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _PHONE_RE = re.compile(r"^\+?[0-9]{7,14}$")
@@ -86,4 +87,37 @@ def expiry(value: str) -> str | None:
 def cvv(value: str) -> str | None:
     if not value.isdigit() or len(value) not in (3, 4):
         return "CVV must contain 3 or 4 digits."
+    return None
+
+
+# ---------- seller products ----------
+
+MAX_PRICE = Decimal("99999999.99")
+
+
+def product_name(value: str) -> str | None:
+    if not 1 <= len(value.strip()) <= 120:
+        return "Name must be between 1 and 120 characters."
+    return None
+
+
+def price(value: str) -> str | None:
+    try:
+        amount = Decimal(value.strip())
+    except (InvalidOperation, ValueError):
+        return "Enter a price such as 250.50."
+    if not amount.is_finite() or amount <= 0 or amount > MAX_PRICE or amount.as_tuple().exponent < -2:
+        return "Price must be greater than 0, at most 99,999,999.99, with up to 2 decimals."
+    return None
+
+
+def stock(value) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100000:
+        return "Stock must be a whole number between 0 and 100000."
+    return None
+
+
+def product_description(value: str) -> str | None:
+    if len(value.strip()) > 5000:
+        return "Description can be at most 5000 characters."
     return None

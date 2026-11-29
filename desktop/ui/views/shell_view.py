@@ -14,6 +14,8 @@ from ui.views.cart_page import CartPage
 from ui.views.product_detail import ProductDetailPage
 from ui.views.product_list import ProductListPage
 from ui.views.sales_page import SalesPage
+from ui.views.seller_product_form import SellerProductForm
+from ui.views.seller_products_page import SellerProductsPage
 from ui.workers import run_in_background
 
 ALL_PRODUCTS = "All products"
@@ -76,6 +78,12 @@ class ShellView(QWidget):
         self.sales_button.clicked.connect(self._open_sales)
         self.sales_button.hide()  # shown only to sellers in start()
         bar.addWidget(self.sales_button)
+        self.store_button = QPushButton("My store")
+        self.store_button.setObjectName("Secondary")
+        self.store_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.store_button.clicked.connect(self._open_store)
+        self.store_button.hide()  # shown only to sellers in start()
+        bar.addWidget(self.store_button)
         self._cart_quantity = 0
         self.user_label = QLabel()
         self.user_label.setObjectName("Muted")
@@ -120,6 +128,10 @@ class ShellView(QWidget):
         self.pages.addWidget(self.account_page)
         self.sales_page = SalesPage(api)
         self.pages.addWidget(self.sales_page)
+        self.seller_products_page = SellerProductsPage(api, self.images)
+        self.seller_product_form = SellerProductForm(api, self.images)
+        self.pages.addWidget(self.seller_products_page)
+        self.pages.addWidget(self.seller_product_form)
         body.addWidget(self.pages, 1)
         outer.addLayout(body, 1)
 
@@ -136,6 +148,14 @@ class ShellView(QWidget):
         self.account_page.session_expired.connect(self.session_expired.emit)
         self.sales_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
         self.sales_page.session_expired.connect(self.session_expired.emit)
+        self.seller_products_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
+        self.seller_products_page.new_requested.connect(self._new_seller_product)
+        self.seller_products_page.edit_requested.connect(self._edit_seller_product)
+        self.seller_products_page.session_expired.connect(self.session_expired.emit)
+        self.seller_product_form.back_requested.connect(
+            lambda: self.pages.setCurrentWidget(self.seller_products_page))
+        self.seller_product_form.saved.connect(lambda: self.seller_products_page.load())
+        self.seller_product_form.session_expired.connect(self.session_expired.emit)
 
     # ------------------------------------------------------------ public
 
@@ -147,6 +167,8 @@ class ShellView(QWidget):
         self.cart_page.reset()
         self.sales_page.reset()
         self.sales_button.setVisible(user.is_seller)
+        self.seller_products_page.reset()
+        self.store_button.setVisible(user.is_seller)
         self._cart_quantity = 0
         self.cart_button.setText("Cart (0)")
         self._load_categories()
@@ -172,6 +194,18 @@ class ShellView(QWidget):
     def _open_sales(self) -> None:
         self.pages.setCurrentWidget(self.sales_page)
         self.sales_page.load(page=1)
+
+    def _open_store(self) -> None:
+        self.pages.setCurrentWidget(self.seller_products_page)
+        self.seller_products_page.load(page=1)
+
+    def _new_seller_product(self) -> None:
+        self.pages.setCurrentWidget(self.seller_product_form)
+        self.seller_product_form.open_new()
+
+    def _edit_seller_product(self, product: dict) -> None:
+        self.pages.setCurrentWidget(self.seller_product_form)
+        self.seller_product_form.open_edit(product)
 
     def _add_to_cart(self, product_id: int) -> None:
         self.cart_feedback.setText("Adding…")

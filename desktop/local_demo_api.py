@@ -10,6 +10,7 @@ title says "Local demo" so this mode cannot be mistaken for the real app.
 from decimal import Decimal
 
 from api_client import ApiError
+from api_client import MAX_IMAGE_BYTES, detect_image_type
 from session import Session
 
 
@@ -63,6 +64,8 @@ class LocalDemoApi:
         self._cards: dict[int, list[dict]] = {}
         self._sales: dict[int, list[dict]] = {}
         self._reviews: dict[int, dict[int, dict]] = {}
+        self._seller_products: dict[int, list[dict]] = {}
+        self._next_seller_ids = {"product": 1000, "image": 1}
 
     def login(self, email: str, password: str) -> None:
         user = self._users_by_email.get(email.lower())
@@ -402,6 +405,138 @@ class LocalDemoApi:
             return {"average_rating": "0.0", "review_count": 0}
         average = (Decimal(sum(ratings)) / len(ratings)).quantize(Decimal("0.1"))
         return {"average_rating": str(average), "review_count": len(ratings)}
+
+    # ------------------------------------------------------------ seller products
+
+    _SELLER_FIELDS = {"category_id", "name", "description", "price", "stock", "is_active"}
+
+    def get_seller_products(self, page: int = 1, q: str = "") -> dict:
+        products = self._own_products()
+        if q.strip():
+            products = [p for p in products if q.strip().lower() in p["name"].lower()]
+        products = sorted(products, key=lambda p: p["id"], reverse=True)
+        page_size = 20
+        start = (int(page) - 1) * page_size
+        return {"items": [self._seller_view(p) for p in products[start:start + page_size]],
+                "page": int(page), "page_size": page_size, "total": len(products),
+                "pages": max(1, -(-len(products) // page_size))}
+
+    def create_seller_product(self, *, category_id: int, name: str, price, stock: int,
+                              description: str | None = None) -> dict:
+        products = self._own_products()
+        values = self._check_product_values({"category_id": category_id, "name": name, "price": price,
+                                             "stock": stock, "description": description})
+        self._next_seller_ids["product"] += 1
+        product = {"id": self._next_seller_ids["product"], "is_active": True, "images": [], **values}
+        products.append(product)
+        return self._seller_view(product)
+
+    def update_seller_product(self, product_id: int, changes: dict) -> dict:
+        product = self._own_product(product_id)
+        unknown = set(changes) - self._SELLER_FIELDS
+        if unknown or not changes:
+            raise ApiError(400, "validation_error", "There is nothing valid to change.")
+        values = self._check_product_values(changes)
+        if "is_active" in changes:
+            if not isinstance(changes["is_active"], bool):
+                raise ApiError(400, "validation_error", "'is_active' must be true or false", "is_active")
+            values["is_active"] = changes["is_active"]
+        product.update(values)
+        return self._seller_view(product)
+
+    def add_product_image(self, product_id: int, data: bytes) -> dict:
+        product = self._own_product(product_id)
+        if not isinstance(data, (bytes, bytearray)) or not 0 < len(data) <= MAX_IMAGE_BYTES:
+            raise ApiError(400, "validation_error", "The photo must be between 1 byte and 5 MB.")
+        if detect_image_type(data) is None:
+            raise ApiError(400, "validation_error", "Only JPEG, PNG or WebP photos are accepted.")
+        images = product["images"]
+        if len(images) >= 5:
+            raise ApiError(409, "conflict", "A product can have at most 5 photos")
+        image = {"id": self._next_seller_ids["image"], "url": None, "is_primary": not images,
+                 "sort_order": max((i["sort_order"] for i in images), default=-1) + 1}
+        self._next_seller_ids["image"] += 1
+        images.append(image)  # the demo keeps only a record: no file is stored anywhere
+        return dict(image)
+
+    def set_primary_image(self, product_id: int, image_id: int) -> dict:
+        image = self._own_image(product_id, image_id)
+        for other in self._own_product(product_id)["images"]:
+            other["is_primary"] = other is image
+        return dict(image)
+
+    def delete_product_image(self, product_id: int, image_id: int) -> dict:
+        image = self._own_image(product_id, image_id)
+        images = self._own_product(product_id)["images"]
+        images.remove(image)
+        if image["is_primary"] and images:
+            min(images, key=lambda i: (i["sort_order"], i["id"]))["is_primary"] = True
+        return {"id": int(image_id), "deleted": True}
+
+    def _own_products(self) -> list[dict]:
+        self._require_session()
+        seller_id = self.session.user.seller_id
+        if seller_id is None:
+            raise ApiError(403, "forbidden", "Only sellers can do this")
+        return self._seller_products.setdefault(seller_id, [])
+
+    def _own_product(self, product_id: int) -> dict:
+        product = next((p for p in self._own_products() if p["id"] == int(product_id)), None)
+        if product is None:
+            raise ApiError(404, "not_found", "This product does not exist")
+        return product
+
+    def _own_image(self, product_id: int, image_id: int) -> dict:
+        image = next((i for i in self._own_product(product_id)["images"] if i["id"] == int(image_id)), None)
+        if image is None:
+            raise ApiError(404, "not_found", "This photo does not exist")
+        return image
+
+    @staticmethod
+    def _check_product_values(values: dict) -> dict:
+        """Basic version of the seller Lambda's checks (the real ones run on the server)."""
+        out = {}
+        if "category_id" in values:
+            category = next((c for c in _CATEGORIES if c["id"] == values["category_id"]), None)
+            if category is None or category["parent_category_id"] is None:
+                raise ApiError(400, "validation_error", "'category_id' must be an active subcategory", "category_id")
+            out["category_id"] = category["id"]
+        if "name" in values:
+            name = values["name"].strip() if isinstance(values["name"], str) else ""
+            if not name or len(name) > 120:
+                raise ApiError(400, "validation_error", "'name' must be between 1 and 120 characters", "name")
+            out["name"] = name
+        if "description" in values:
+            description = (values["description"] or "").strip()
+            if len(description) > 5000:
+                raise ApiError(400, "validation_error", "'description' is too long", "description")
+            out["description"] = description or None
+        if "price" in values:
+            try:
+                price = Decimal(str(values["price"]))
+            except ArithmeticError:
+                price = Decimal("0")
+            if not price.is_finite() or price <= 0 or price > Decimal("99999999.99") or price.as_tuple().exponent < -2:
+                raise ApiError(400, "validation_error",
+                               "'price' must be a positive amount with at most 2 decimals", "price")
+            out["price"] = str(price.quantize(Decimal("0.01")))
+        if "stock" in values:
+            stock = values["stock"]
+            if isinstance(stock, bool) or not isinstance(stock, int) or not 0 <= stock <= 100000:
+                raise ApiError(400, "validation_error", "'stock' must be between 0 and 100000", "stock")
+            out["stock"] = stock
+        return out
+
+    @staticmethod
+    def _seller_view(product: dict) -> dict:
+        images = sorted(product["images"], key=lambda i: (not i["is_primary"], i["sort_order"], i["id"]))
+        return {
+            "id": product["id"], "name": product["name"], "description": product.get("description") or "",
+            "price": product["price"], "stock": product["stock"], "available": product["stock"] > 0,
+            "is_active": product["is_active"], "category_id": product["category_id"],
+            "average_rating": "0.0", "review_count": 0, "published_at": None,
+            "images": [dict(i) for i in images],
+        }
 
     def _require_session(self) -> int:
         if not self.session.active or self.session.user is None:

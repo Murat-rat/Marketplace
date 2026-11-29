@@ -95,6 +95,21 @@ FUNCTIONS = {
         "memory": 256,
         "timeout": 10,
     },
+    "seller": {
+        "routes": [
+            "GET /seller/products",
+            "POST /seller/products",
+            "PATCH /seller/products/{id}",
+            "POST /seller/products/{id}/images/upload-url",
+            "POST /seller/products/{id}/images",
+            "PATCH /seller/products/{id}/images/{image_id}",
+            "DELETE /seller/products/{id}/images/{image_id}",
+        ],
+        "core": "SELLER",  # own products/images only (migration 006); no access to RDS #2
+        "optional_env": ["IMAGES_BUCKET"],
+        "memory": 256,
+        "timeout": 15,  # S3 head + ranged GET when confirming a photo
+    },
 }
 
 # API Gateway throttling: requests per second (rate) and burst, for the whole
@@ -103,6 +118,7 @@ DEFAULT_THROTTLE = {"ThrottlingRateLimit": 20, "ThrottlingBurstLimit": 40}
 ROUTE_THROTTLE = {
     "POST /login": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5},
     "POST /register": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5},
+    "POST /seller/products/{id}/images/upload-url": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5},
 }
 
 
