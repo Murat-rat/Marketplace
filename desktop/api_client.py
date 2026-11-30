@@ -183,6 +183,17 @@ class ApiClient:
     def delete_card(self, card_id: int) -> dict:
         return self._request("DELETE", f"/account/cards/{int(card_id)}")
 
+    # ------------------------------------------------------------ orders
+
+    def get_orders(self, *, page: int = 1) -> dict:
+        return self._request("GET", "/orders", params={"page": int(page)})
+
+    def get_order(self, order_id: int) -> dict:
+        return self._request("GET", f"/orders/{int(order_id)}")
+
+    def cancel_order(self, order_id: int) -> dict:
+        return self._request("POST", f"/orders/{int(order_id)}/cancel", {})
+
     # ------------------------------------------------------------ sales (sellers)
 
     def get_sales(self, *, status: str | None = None, page: int = 1) -> dict:

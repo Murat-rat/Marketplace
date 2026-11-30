@@ -85,6 +85,18 @@ FUNCTIONS = {
         "memory": 256,
         "timeout": 10,
     },
+    "orders": {
+        "routes": [
+            "GET /orders",
+            "GET /orders/{id}",
+            "POST /orders/{id}/cancel",
+        ],
+        "core": "ORDERS",
+        "secure": "ORDERS",
+        "optional_env": ["IMAGES_BUCKET"],
+        "memory": 256,
+        "timeout": 10,
+    },
     "sales": {
         "routes": ["GET /sales", "POST /sales/shipments/{id}/status"],
         "core": "SALES",    # shipments via sp_update_shipment_status

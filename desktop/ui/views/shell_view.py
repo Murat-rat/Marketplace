@@ -11,6 +11,7 @@ from session import User
 from ui.image_loader import ImageLoader
 from ui.views.account_page import AccountPage
 from ui.views.cart_page import CartPage
+from ui.views.orders_page import OrdersPage
 from ui.views.product_detail import ProductDetailPage
 from ui.views.product_list import ProductListPage
 from ui.views.sales_page import SalesPage
@@ -63,6 +64,11 @@ class ShellView(QWidget):
         self.account_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.account_button.clicked.connect(self._open_account)
         bar.addWidget(self.account_button)
+        self.orders_button = QPushButton("My orders")
+        self.orders_button.setObjectName("Secondary")
+        self.orders_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.orders_button.clicked.connect(self._open_orders)
+        bar.addWidget(self.orders_button)
         self.cart_button = QPushButton("Cart (0)")
         self.cart_button.setObjectName("Secondary")
         self.cart_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -129,10 +135,12 @@ class ShellView(QWidget):
         self.detail_page = ProductDetailPage(api, self.images)
         self.cart_page = CartPage(api)
         self.account_page = AccountPage(api)
+        self.orders_page = OrdersPage(api, self.images)
         self.pages.addWidget(self.list_page)
         self.pages.addWidget(self.detail_page)
         self.pages.addWidget(self.cart_page)
         self.pages.addWidget(self.account_page)
+        self.pages.addWidget(self.orders_page)
         self.sales_page = SalesPage(api)
         self.pages.addWidget(self.sales_page)
         self.seller_products_page = SellerProductsPage(api, self.images)
@@ -150,10 +158,12 @@ class ShellView(QWidget):
         self.cart_page.cart_loaded.connect(self._cart_loaded)
         self.cart_page.checkout_completed.connect(self._checkout_completed)
         self.account_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
+        self.orders_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
         self.list_page.session_expired.connect(self.session_expired.emit)
         self.detail_page.session_expired.connect(self.session_expired.emit)
         self.cart_page.session_expired.connect(self.session_expired.emit)
         self.account_page.session_expired.connect(self.session_expired.emit)
+        self.orders_page.session_expired.connect(self.session_expired.emit)
         self.sales_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
         self.sales_page.session_expired.connect(self.session_expired.emit)
         self.seller_products_page.back_requested.connect(lambda: self.pages.setCurrentWidget(self.list_page))
@@ -173,6 +183,7 @@ class ShellView(QWidget):
         self.search.clear()
         self.pages.setCurrentWidget(self.list_page)
         self.cart_page.reset()
+        self.orders_page.reset()
         self.sales_page.reset()
         self.sales_button.setVisible(user.is_seller)
         self.seller_products_page.reset()
@@ -218,6 +229,10 @@ class ShellView(QWidget):
     def _open_account(self) -> None:
         self.pages.setCurrentWidget(self.account_page)
         self.account_page.load()
+
+    def _open_orders(self) -> None:
+        self.pages.setCurrentWidget(self.orders_page)
+        self.orders_page.load(page=1)
 
     def _open_sales(self) -> None:
         self.pages.setCurrentWidget(self.sales_page)
