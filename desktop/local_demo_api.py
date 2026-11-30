@@ -7,6 +7,8 @@ accounts; the real login is always checked by the auth Lambda. The window
 title says "Local demo" so this mode cannot be mistaken for the real app.
 """
 
+from copy import deepcopy
+from datetime import datetime
 from decimal import Decimal
 
 from api_client import ApiError
@@ -63,6 +65,7 @@ class LocalDemoApi:
         self._profiles: dict[int, dict] = {}
         self._addresses: dict[int, list[dict]] = {}
         self._cards: dict[int, list[dict]] = {}
+        self._orders: dict[int, list[dict]] = {}
         self._sales: dict[int, list[dict]] = {}
         self._reviews: dict[int, dict[int, dict]] = {}
         self._seller_products: dict[int, list[dict]] = {}
@@ -225,10 +228,35 @@ class LocalDemoApi:
                 raise ApiError(409, "conflict", "A product in your cart is no longer available")
             subtotal += Decimal(str(product["price"])) * quantity
             products.append((product, quantity))
+        order_items = [
+            {
+                "product_id": product["id"], "name": product["name"],
+                "quantity": quantity, "unit_price": str(product["price"]),
+                "status": "confirmed", "image_url": None,
+            }
+            for product, quantity in products
+        ]
         for product, quantity in products:
             product["stock"] -= quantity
         order_id = self._next_order_id
         self._next_order_id += 1
+        shipment = {
+            "id": order_id, "status": "preparing", "carrier": None,
+            "tracking_number": None,
+        }
+        shipping_address = ", ".join(
+            (address["address_line"], address["city"], address["postal_code"])
+        )
+        self._orders[user_id].append({
+            "id": order_id,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "total": str(subtotal),
+            "status": "paid",
+            "shipping_address": shipping_address,
+            "items": order_items,
+            "shipments": [shipment],
+            "payment_status": "approved",
+        })
         cart.clear()
         return {"order_id": order_id, "status": "paid", "total": str(subtotal),
                 "payment_status": "approved", "payment_reference": f"local-demo-{order_id}"}
@@ -307,6 +335,55 @@ class LocalDemoApi:
         if len(rows) == before:
             raise ApiError(404, "not_found", "Card not found")
         return {"id": int(card_id), "removed": True}
+
+    # ------------------------------------------------------------ orders
+
+    def get_orders(self, *, page: int = 1) -> dict:
+        user_id = self._require_session()
+        page_size = 20
+        rows = sorted(self._orders[user_id], key=lambda row: row["id"], reverse=True)
+        total = len(rows)
+        start = (int(page) - 1) * page_size
+        summaries = [
+            {
+                "id": row["id"], "created_at": row["created_at"],
+                "total": row["total"], "status": row["status"],
+                "item_count": len(row["items"]),
+            }
+            for row in rows[start:start + page_size]
+        ]
+        return {
+            "orders": summaries, "page": int(page), "page_size": page_size,
+            "total": total, "pages": max(1, -(-total // page_size)),
+        }
+
+    def get_order(self, order_id: int) -> dict:
+        user_id = self._require_session()
+        order = next((row for row in self._orders[user_id] if row["id"] == int(order_id)), None)
+        if order is None:
+            raise ApiError(404, "not_found", "This order does not exist")
+        return deepcopy(order)
+
+    def cancel_order(self, order_id: int) -> dict:
+        user_id = self._require_session()
+        order = next((row for row in self._orders[user_id] if row["id"] == int(order_id)), None)
+        if order is None:
+            raise ApiError(404, "not_found", "This order does not exist")
+        if order["status"] not in {"pending", "paid"} or any(
+            shipment["status"] != "preparing" for shipment in order["shipments"]
+        ):
+            raise ApiError(409, "conflict", "This order can no longer be cancelled")
+        for item in order["items"]:
+            product = self._find_product(item["product_id"])
+            if product is not None:
+                product["stock"] += item["quantity"]
+            item["status"] = "cancelled"
+        was_paid = order["status"] == "paid"
+        order["status"] = "cancelled"
+        order["shipments"] = []
+        if was_paid:
+            order["payment_status"] = "refunded"
+        return {"order_id": int(order_id), "status": "cancelled", "refunded": was_paid}
 
     # ------------------------------------------------------------ sales (sellers)
 
@@ -585,6 +662,7 @@ class LocalDemoApi:
         }
         self._addresses[user["id"]] = []
         self._cards[user["id"]] = []
+        self._orders[user["id"]] = []
         return user
 
     @staticmethod
