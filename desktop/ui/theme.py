@@ -147,17 +147,21 @@ QRadioButton {{
 }}
 QTreeWidget#CategoryTree {{
     background: {CARD};
-    border: 1px solid {BORDER};
-    border-radius: 8px;
-    padding: 6px;
+    border: 1px solid #e1e5ef;
+    border-radius: 10px;
+    padding: 8px;
 }}
 QTreeWidget#CategoryTree::item {{
-    padding: 5px 4px;
-    border-radius: 4px;
+    padding: 6px 7px;
+    border-radius: 5px;
+}}
+QTreeWidget#CategoryTree::item:hover {{
+    background: #f3f5fa;
 }}
 QTreeWidget#CategoryTree::item:selected {{
     background: #e7ecfd;
     color: {PRIMARY};
+    font-weight: 600;
 }}
 QComboBox {{
     background: {CARD};
