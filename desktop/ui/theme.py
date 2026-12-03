@@ -68,25 +68,31 @@ QPushButton#Primary {{
     background: {PRIMARY};
     color: white;
     border: none;
-    border-radius: 6px;
-    padding: 9px 14px;
+    border-radius: 8px;
+    padding: 10px 16px;
     font-weight: 600;
 }}
 QPushButton#Primary:hover {{
     background: {PRIMARY_HOVER};
 }}
+QPushButton#Primary:pressed {{
+    background: #1e3fa8;
+}}
 QPushButton#Primary:disabled {{
     background: #9fb2ef;
 }}
 QPushButton#Secondary {{
-    background: transparent;
+    background: {CARD};
     color: {TEXT};
     border: 1px solid {BORDER};
-    border-radius: 6px;
-    padding: 7px 14px;
+    border-radius: 8px;
+    padding: 8px 14px;
 }}
 QPushButton#Secondary:hover {{
     background: #eef1f8;
+}}
+QPushButton#Secondary:pressed {{
+    background: #e4e8f2;
 }}
 QPushButton#Link {{
     background: transparent;
